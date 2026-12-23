@@ -2,9 +2,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use lilia_github_contracts::inbox::InboxHandoff;
 use lilia_github_contracts::workspace::{LiliaCodeTaskHandoff, LiliaCodeTaskHandoffStatus};
 
 use crate::runtime::WorkspaceContext as AppHandle;
+use crate::workspace::github::parse_github_datetime;
 use crate::workspace::operations::OperationKind;
 use crate::workspace::run_core_operation;
 use crate::workspace::shared::configure_background_command;
@@ -14,6 +16,8 @@ const LILIA_CODE_HANDOFF_STORE: &str = "lilia-code-handoffs.json";
 const LILIA_CODE_HANDOFF_PROTOCOL: &str = "lilia-code-task-handoff";
 const LILIA_CODE_HANDOFF_VERSION: u32 = 1;
 const LILIA_CODE_HANDOFF_RECEIPT_TIMEOUT_MS: i64 = 30_000;
+const RECENT_HANDOFFS_KEY: &str = "recent";
+const RECENT_HANDOFF_LIMIT: usize = 50;
 
 pub async fn lilia_code_create_task_handoff(
     app: AppHandle,
@@ -26,6 +30,11 @@ pub async fn lilia_code_create_task_handoff(
         &format!("draft:{}", handoff.id),
         serde_json::to_value(&handoff).map_err(|error| error.to_string())?,
     )?;
+    let mut recent = recent_handoff_ids(&app)?;
+    recent.retain(|id| *id != handoff.id);
+    recent.push(handoff.id.clone());
+    recent.drain(..recent.len().saturating_sub(RECENT_HANDOFF_LIMIT));
+    store.set(RECENT_HANDOFFS_KEY, recent.into())?;
     store.save()?;
 
     match crate::workspace::app_delivery_handoff::deliver_task_handoff_via_app(&handoff).await {
@@ -336,6 +345,43 @@ fn load_handoff_status(
         .map(serde_json::from_value)
         .transpose()
         .map_err(|error| format!("读取任务交接状态失败：{error}"))
+}
+
+fn recent_handoff_ids(app: &AppHandle) -> Result<Vec<String>, String> {
+    let recent = app
+        .store(LILIA_CODE_HANDOFF_STORE)?
+        .get(RECENT_HANDOFFS_KEY)?;
+    Ok(recent
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default())
+}
+
+/// `since`(Unix 秒)之后交出、LiliaCode 没有拒收的任务。
+pub(super) fn recent_handoffs(app: &AppHandle, since: i64) -> Result<Vec<InboxHandoff>, String> {
+    let mut found = Vec::new();
+    for id in recent_handoff_ids(app)? {
+        let delivered = load_handoff_status(app, &id)?
+            .is_some_and(|status| matches!(status.status.as_str(), "pending" | "accepted"));
+        // 草稿损坏只影响这一条的归类。
+        let Some(handoff) = delivered
+            .then(|| load_handoff_draft(app, &id).ok())
+            .flatten()
+        else {
+            continue;
+        };
+        let created_at = parse_github_datetime(&handoff.created_at).unwrap_or_default();
+        if created_at < since {
+            continue;
+        }
+        found.push(InboxHandoff {
+            repo_full_name: handoff.repository.full_name,
+            branch: handoff.repository.branch,
+            pull_number: handoff.pull_request.map(|pull| pull.number),
+            run_id: handoff.workflow.map(|workflow| workflow.run_id),
+            created_at,
+        });
+    }
+    Ok(found)
 }
 
 fn load_handoff_draft(app: &AppHandle, handoff_id: &str) -> Result<LiliaCodeTaskHandoff, String> {

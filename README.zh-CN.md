@@ -115,7 +115,7 @@ LiliaGithub 聚焦 GitHub 工作区周边的仓库操作。它通过 LiliaUI 使
 - [x] 首页 Attention / Today / Continue 决策视图，提供原因、下一步、Review 请求、已分配 Pull Request、失败 Workflow、本地阻塞和可恢复工作区上下文。
 - [x] 从完整 Pull Request Review 和失败 Workflow 发起结构化 LiliaCode 修复任务交接，包含来源上下文、验收条件和结果返回路径。
 - [x] 支持多个根目录和工作区独立偏好的多个命名工作区。
-- [ ] 定时刷新、只保留当前有效事项、可忽略和稍后处理的收件箱。 `M1`
+- [x] 定时刷新、只保留当前有效事项、可忽略和稍后处理的收件箱。
 - [ ] 在收件箱内直接审查、合并和处理失败。 `M2`
 - [ ] LiliaCode 任务的进展和结果回到收件箱。 `M2`
 

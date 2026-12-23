@@ -3,11 +3,11 @@
 use lilia_github_contracts::workspace::{
     RepoPullLocalChangesMode, RepoSummary, RepoSyncOperationResult,
 };
+use lilia_github_workspace::workspace::inbox::{conflict_pending, dirty_count};
 use lilia_github_workspace::workspace::repos;
 use nana_ui::icons_tabler as icons;
 use nana_ui::runtime::{Icon, StatusTone};
 
-use crate::attention::{conflict_pending, dirty_count};
 use crate::state::{App, Outcome};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +150,28 @@ impl App {
             false,
             move || action(RepoPullLocalChangesMode::Stash),
         );
+    }
+
+    /// 在收件箱里直接推送或拉取,不离开清单。分叉需要先看清楚,不在这里处理。
+    pub fn sync_from_inbox(self, summary: &RepoSummary) {
+        let id = summary.id.clone();
+        if summary.behind == 0 {
+            self.operate_on(
+                id,
+                "推送",
+                |context, id| repos::repo_push(context, id, None),
+                sync_outcome("推送"),
+            );
+        } else {
+            self.keeping_changes("拉取", summary, move |mode| {
+                self.operate_on(
+                    id.clone(),
+                    "拉取",
+                    move |context, id| repos::repo_pull(context, id, Some(mode)),
+                    sync_outcome("拉取"),
+                );
+            });
+        }
     }
 
     fn pull_with(self, merge: bool, mode: RepoPullLocalChangesMode) {

@@ -1,14 +1,14 @@
 //! 单个仓库:头部一个主操作,下面是带文字的页签。
 
-mod actions;
+pub mod actions;
 mod branches;
 mod changes;
 pub mod conversation;
 mod discussions;
 mod files;
 mod history;
-mod issues;
-mod pulls;
+pub mod issues;
+pub mod pulls;
 mod releases;
 mod run;
 
@@ -17,6 +17,7 @@ use std::sync::Arc;
 use lilia_github_contracts::workspace::GitHubRepositorySubscriptionMode;
 use lilia_github_contracts::workspace::{CommitDiffHunk, CommitFileChange};
 use lilia_github_workspace::workspace::github;
+use lilia_github_workspace::workspace::inbox::dirty_count;
 use nana_ui::core::ButtonKind;
 use nana_ui::icons_tabler as icons;
 use nana_ui::runtime::view::{
@@ -31,7 +32,6 @@ use nana_ui::runtime::{
 use super::dialogs;
 use super::kit;
 use super::repositories::{menu_item, more_menu};
-use crate::attention::dirty_count;
 use crate::state::{App, Overlay, RepoKey, Tab};
 use crate::sync::NextSync;
 

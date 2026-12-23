@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use lilia_github_contracts::error::AppError;
-use lilia_github_contracts::home_attention::GitHubHomeAttentionResult;
+use lilia_github_contracts::inbox::{InboxRemote, InboxState};
 use lilia_github_contracts::workspace::*;
 use lilia_github_workspace::runtime::WorkspaceContext;
 use lilia_github_workspace::workspace as backend;
@@ -20,8 +20,8 @@ use nana_ui::{WindowHandle, runtime::StatusTone};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::attention::{self, Item, Sources};
 use crate::host::{DesktopHost, HostEvent};
+use crate::inbox::{Entry, Handled};
 
 const PREFERENCES: &str = "lilia-github-desktop.json";
 
@@ -158,9 +158,12 @@ pub struct App {
     pub scanning: Signal<bool>,
     pub signed_in: Signal<bool>,
 
-    pub attention: Signal<Option<GitHubHomeAttentionResult>>,
-    pub account_items: Signal<Vec<GitHubAccountIssueItem>>,
-    pub notifications: Signal<Vec<GitHubActionNotification>>,
+    pub inbox_remote: Signal<Option<InboxRemote>>,
+    pub inbox_state: Signal<InboxState>,
+    /// 右侧正在看的条目。
+    pub inbox_shown: Signal<Option<Entry>>,
+    /// 每分钟加一,到时间的稍后提醒据此出现。
+    pub inbox_clock: Signal<u64>,
     pub inbox_loading: Signal<bool>,
     pub inbox_error: Signal<Option<String>>,
 
@@ -237,9 +240,10 @@ impl App {
             repos: signal(Vec::new()),
             scanning: signal(false),
             signed_in: signal(false),
-            attention: signal(None),
-            account_items: signal(Vec::new()),
-            notifications: signal(Vec::new()),
+            inbox_remote: signal(None),
+            inbox_state: signal(InboxState::default()),
+            inbox_shown: signal(None),
+            inbox_clock: signal(0),
             inbox_loading: signal(false),
             inbox_error: signal(None),
             detail: signal(None),
@@ -261,6 +265,13 @@ impl App {
         };
         app.appearance.set(app.stored_appearance());
         spawn_local(app.receive(receiver));
+        executor().spawn(backend::inbox::inbox_watch(app.context.get_untracked()));
+        spawn_local(async move {
+            loop {
+                app.sleep(std::time::Duration::from_secs(60)).await;
+                app.inbox_clock.update(|clock| *clock += 1);
+            }
+        });
         app
     }
 
@@ -321,6 +332,12 @@ impl App {
                         if let Some(patch) = event.detail_patch {
                             self.apply_patch(&event.repo_id, patch);
                         }
+                    }
+                }
+                backend::inbox::INBOX_REFRESHED_EVENT => {
+                    if let Ok(remote) = serde_json::from_value::<InboxRemote>(event.payload) {
+                        self.inbox_error.set(None);
+                        self.inbox_remote.set(Some(remote));
                     }
                 }
                 "workspace://task-changed" => {
@@ -459,7 +476,10 @@ impl App {
                 .call_sync(backend::settings::workspace_get_bootstrap)
                 .await
             {
-                Ok(bootstrap) => self.apply_bootstrap(bootstrap),
+                Ok(bootstrap) => {
+                    self.apply_bootstrap(bootstrap);
+                    self.restore_inbox();
+                }
                 Err(message) => self.startup_error.set(Some(message)),
             }
             self.ready.set(true);
@@ -502,9 +522,12 @@ impl App {
         spawn_local(async move {
             match self.call_sync(change).await {
                 Ok(bootstrap) => {
+                    self.inbox_remote.set(None);
+                    self.inbox_state.set(InboxState::default());
                     self.apply_bootstrap(bootstrap);
+                    self.inbox_shown.set(None);
                     self.detail.set(None);
-                    self.attention.set(None);
+                    self.restore_inbox();
                     if matches!(self.route.get_untracked(), Route::Repo(_)) {
                         self.route.set(Route::Inbox);
                     }
@@ -529,16 +552,19 @@ impl App {
     }
 
     pub fn load_repos(self) {
-        self.scan(backend::repos::workspace_refresh_repos);
+        self.scan(backend::repos::workspace_refresh_repos, None);
     }
 
     /// 重新扫描工作区目录,把新出现的仓库纳入管理。
     pub fn discover_repos(self) {
-        self.scan(backend::repos::workspace_discover_repos);
+        self.scan(backend::repos::workspace_discover_repos, None);
     }
 
-    fn scan<F>(self, operation: impl FnOnce(WorkspaceContext) -> F + 'static)
-    where
+    fn scan<F>(
+        self,
+        operation: impl FnOnce(WorkspaceContext) -> F + 'static,
+        handled: Option<Handled>,
+    ) where
         F: Future<Output = Result<Vec<RepoSummary>, String>> + Send + 'static,
     {
         if !self.has_workspace_now() {
@@ -555,7 +581,7 @@ impl App {
                 Err(message) => self.notify(StatusTone::Danger, "仓库读取失败", message),
             }
             self.scanning.set(false);
-            self.load_inbox(false);
+            self.load_inbox(handled);
         });
     }
 
@@ -567,95 +593,6 @@ impl App {
                 .as_ref()
                 .map(|binding| binding.login.clone())
         })
-    }
-
-    // ---- 收件箱 ----
-
-    pub fn load_inbox(self, force: bool) {
-        if !self.signed_in.get_untracked() {
-            self.attention.set(None);
-            self.account_items.set(Vec::new());
-            self.notifications.set(Vec::new());
-            return;
-        }
-        let mut names: Vec<String> = self.repos.with_untracked(|repos| {
-            repos
-                .iter()
-                .filter_map(|repo| repo.github_full_name.clone())
-                .collect()
-        });
-        names.sort();
-        names.dedup();
-        self.inbox_loading.set(true);
-        spawn_local(async move {
-            let attention = self.call(move |context| {
-                backend::home_attention::github_list_home_attention(context, names, Some(force))
-            });
-            let items = self.call(move |context| {
-                backend::github::github_list_account_issues(
-                    context,
-                    Some("open".to_owned()),
-                    Some(50),
-                    Some("updated".to_owned()),
-                    Some("desc".to_owned()),
-                    Some(force),
-                )
-            });
-            // 通知权限不是登录必需的;读不到时收件箱仍然可用。
-            let notifications = self.call(move |context| {
-                backend::github::github_list_action_notifications(context, Some(30), Some(force))
-            });
-            let mut failure = None;
-            match attention.await {
-                Ok(result) => self.attention.set(Some(result)),
-                Err(message) => failure = Some(message),
-            }
-            match items.await {
-                Ok(items) => self.account_items.set(items),
-                Err(message) => failure = Some(message),
-            }
-            if let Ok(notifications) = notifications.await {
-                self.notifications.set(notifications);
-            }
-            self.inbox_error.set(failure);
-            self.inbox_loading.set(false);
-        });
-    }
-
-    /// 收件箱清单,随仓库状态与 GitHub 数据变化。
-    pub fn inbox(self) -> Vec<Item> {
-        self.repos.with(|repos| {
-            self.attention.with(|attention| {
-                self.account_items.with(|account_items| {
-                    self.notifications.with(|notifications| {
-                        attention::build(&Sources {
-                            repos,
-                            attention: attention.as_ref(),
-                            account_items,
-                            notifications,
-                        })
-                    })
-                })
-            })
-        })
-    }
-
-    pub fn open_item(self, item: &Item) {
-        use attention::Target;
-        let (key, tab, number) = match &item.target {
-            Target::Changes { repo_id } => (RepoKey::Local(repo_id.clone()), Tab::Changes, None),
-            Target::PullRequest { full_name, number } => {
-                (self.key_for(full_name), Tab::PullRequests, Some(*number))
-            }
-            Target::Issue { full_name, number } => {
-                (self.key_for(full_name), Tab::Issues, Some(*number))
-            }
-            Target::Workflow { full_name, run_id } => {
-                (self.key_for(full_name), Tab::Actions, *run_id)
-            }
-        };
-        self.open_repo(key, tab);
-        self.focus_number.set(number);
     }
 
     /// 已经克隆的仓库打开本地那份,否则打开 GitHub 上的。
@@ -800,8 +737,8 @@ impl App {
     pub fn refresh(self) {
         match self.route.get_untracked() {
             Route::Inbox | Route::Repositories => {
-                self.load_repos();
-                self.load_inbox(true);
+                let handled = self.handling();
+                self.scan(backend::repos::workspace_refresh_repos, handled);
             }
             Route::Repo(_) => self.reload_detail(),
             Route::Settings => {}
@@ -860,13 +797,29 @@ impl App {
         T: Send + 'static,
         F: Future<Output = Result<T, String>> + Send + 'static,
     {
-        let Some(id) = self.local_id() else { return };
+        if let Some(id) = self.local_id() {
+            self.operate_on(id, name, operation, done);
+        }
+    }
+
+    /// 同 [`Self::operate`],用于不在仓库页时对指定仓库的操作。
+    pub fn operate_on<T, F>(
+        self,
+        id: String,
+        name: &'static str,
+        operation: impl FnOnce(WorkspaceContext, String) -> F + 'static,
+        done: impl FnOnce(&T) -> Option<Outcome> + 'static,
+    ) where
+        T: Send + 'static,
+        F: Future<Output = Result<T, String>> + Send + 'static,
+    {
         if self.busy.get_untracked().is_some() {
             return;
         }
         self.busy.set(Some(name.to_owned()));
         spawn_local(async move {
-            let result = self.call(move |context| operation(context, id)).await;
+            let target = id.clone();
+            let result = self.call(move |context| operation(context, target)).await;
             self.busy.set(None);
             match result {
                 Ok(value) => {
@@ -876,7 +829,14 @@ impl App {
                 }
                 Err(message) => self.notify(StatusTone::Danger, format!("{name}失败"), message),
             }
-            self.reload_detail();
+            if self.local_id().as_ref() == Some(&id) {
+                self.reload_detail();
+            } else if let Ok(detail) = self
+                .call(move |context| backend::repos::repo_get_detail(context, id))
+                .await
+            {
+                self.apply_summary(detail.summary);
+            }
         });
     }
 
@@ -894,12 +854,14 @@ impl App {
             return;
         }
         self.busy.set(Some(name.to_owned()));
+        let handled = self.handling();
         spawn_local(async move {
             let result = self.call(operation).await;
             self.busy.set(None);
             match result {
                 Ok(value) => {
                     self.refresh_tick.update(|tick| *tick += 1);
+                    self.load_inbox(handled);
                     done(value);
                 }
                 Err(message) => self.notify(StatusTone::Danger, format!("{name}失败"), message),

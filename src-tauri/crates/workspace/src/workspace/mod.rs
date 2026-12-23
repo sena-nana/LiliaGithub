@@ -6,6 +6,7 @@ pub mod file_browser;
 pub mod github;
 pub mod github_discussions;
 pub mod home_attention;
+pub mod inbox;
 pub mod launch;
 pub mod launch_tray;
 mod lilia_code_handoff;

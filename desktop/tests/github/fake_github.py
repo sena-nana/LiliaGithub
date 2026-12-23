@@ -42,7 +42,17 @@ def tview(x):
     d={k:v for k,v in x.items() if k!="items"};a=[c for c in x["items"] if c["isAnswer"]]
     d.update(comments={"totalCount":sum(c["parent"] is None for c in x["items"])},isAnswered=bool(a),answer={"id":a[0]["id"]} if a else None);return d
 def found(i):return [c for x in topics.values() for c in x["items"] if c["id"]==i][0]
+def inbox_author(n):return {"__typename":"User","login":n}
+def inbox_comments(k):return {"nodes":[{"viewerDidAuthor":c["user"]["login"]=="lilia","authorAssociation":c["author_association"],"author":inbox_author(c["user"]["login"])} for c in comments.get(k,[])]}
+def inbox_pull(p):
+    return {"repository":{"nameWithOwner":"acme/aurora"},"number":p["number"],"title":p["title"],"isDraft":p["draft"],"createdAt":p["created_at"],"updatedAt":p["updated_at"],"headRefName":p["head"]["ref"],"baseRefName":p["base"]["ref"],"headRefOid":head,"viewerDidAuthor":False,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":None,"author":inbox_author("mika"),"viewerLatestReview":None,"comments":inbox_comments(p["number"]),"reviewThreads":{"nodes":[{"isResolved":x["isResolved"]} for x in threads.values()]},"commits":{"nodes":[{"commit":{"committedDate":t(5),"statusCheckRollup":{"state":"SUCCESS","contexts":{"checkRunCountsByState":[{"state":"SUCCESS","count":2}],"statusContextCountsByState":[]}}}}]}}
+def inbox_issue(i):return {"repository":{"nameWithOwner":"acme/aurora"},"number":i["number"],"title":i["title"],"createdAt":i["created_at"],"updatedAt":i["updated_at"],"viewerDidAuthor":False,"author":inbox_author(i["user"]["login"]),"comments":inbox_comments(i["number"])}
+def inbox_suite(r):return {"status":r["status"].upper(),"conclusion":r["conclusion"] and r["conclusion"].upper(),"updatedAt":r["updated_at"],"branch":{"name":r["head_branch"]},"workflowRun":{"databaseId":r["id"],"event":r["event"],"createdAt":r["created_at"],"workflow":{"databaseId":11,"name":"CI"}}}
 def graphql(q,v):
+    opened=lambda xs:[x for x in xs.values() if x["state"]=="open"]
+    if "InboxPersonal" in q:return {"reviews":{"nodes":[inbox_pull(p) for p in opened(pulls)]},"assigned":{"nodes":[inbox_issue(i) for i in opened(issues)]}}
+    if "InboxRepositories" in q:
+        return {f"r{k}":{"nameWithOwner":"acme/aurora","viewerPermission":"ADMIN","viewerCanAdminister":True,"defaultBranchRef":{"name":"main","target":{"history":{"nodes":[{"checkSuites":{"nodes":[inbox_suite(r) for r in runs if r["id"]!=902]}}]}}},"pullRequests":{"totalCount":len(opened(pulls)),"nodes":[inbox_pull(p) for p in opened(pulls)]},"issues":{"nodes":[inbox_issue(i) for i in opened(issues)]}} for k in range(len(v)//2)}
     if "addPullRequestReviewThreadReply" in q:
         x=threads[v["threadId"]];x["comments"].append(("lilia",v["body"]));return {"addPullRequestReviewThreadReply":{"comment":thread_comment(len(x["comments"]),x["comments"][-1])}}
     if "createDiscussion(" in q:topics[13]=topic(13,v["title"],v["body"],"lilia",[]);return {"createDiscussion":{"discussion":tview(topics[13])}}

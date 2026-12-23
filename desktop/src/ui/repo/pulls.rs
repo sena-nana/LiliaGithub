@@ -7,6 +7,7 @@ use lilia_github_contracts::code_review::{
     GitHubPullRequestCodeReviewEvent, GitHubPullRequestDiffSide, GitHubPullRequestReviewThread,
     GitHubReplyPullRequestReviewThreadRequest, GitHubSubmitPullRequestCodeReviewRequest,
 };
+use lilia_github_contracts::inbox::InboxAction;
 use lilia_github_contracts::workspace::{
     GitHubMergePullRequestRequest, GitHubPullRequest, GitHubPullRequestCheck,
     GitHubPullRequestDiscussion, GitHubUpdatePullRequestRequest,
@@ -15,7 +16,7 @@ use lilia_github_workspace::workspace::{code_review, github};
 use nana_ui::icons_tabler as icons;
 use nana_ui::runtime::view::{
     AnyView, IntoView, column, computed, dynamic, each, resource, row, segmented, segmented_option,
-    signal, text_area, when,
+    signal, text_area, untrack, when,
 };
 use nana_ui::runtime::{DiffHunk, DiffLine, DiffLineKind, Icon, StatusTone};
 
@@ -25,7 +26,8 @@ use super::super::repositories::{menu_item, more_menu};
 use super::conversation::{self, Editable};
 use super::{FileChange, LineAction};
 use crate::format::relative_github_time;
-use crate::state::{App, Overlay};
+use crate::state::{App, Overlay, RepoKey, Tab};
+use crate::ui::inbox::{self, Context};
 
 pub fn view(app: App, full_name: String) -> impl IntoView {
     let state = signal("open");
@@ -79,7 +81,7 @@ pub fn view(app: App, full_name: String) -> impl IntoView {
         detail: Box::new(move |key| {
             key.parse().map_or_else(
                 |_| ().into_any(),
-                |number| detail(app, full_name.clone(), number).into_any(),
+                |number| detail(app, full_name.clone(), number, None).into_any(),
             )
         }),
     })
@@ -121,8 +123,16 @@ enum Page {
     Files,
 }
 
-fn detail(app: App, full_name: String, number: u64) -> impl IntoView {
-    let page = signal(Page::Discussion);
+pub fn detail(app: App, full_name: String, number: u64, context: Option<Context>) -> impl IntoView {
+    // 从收件箱打开时先看与待办有关的那一页。
+    let action = untrack(|| context.and_then(Context::action));
+    let page = signal(match action {
+        None | Some(InboxAction::Reply) => Page::Discussion,
+        Some(InboxAction::ViewFailure | InboxAction::ViewProgress) => Page::Checks,
+        Some(_) => Page::Files,
+    });
+    // 收件箱据此做决定,不使用上次保存的内容。
+    let fresh = context.is_some();
     let data = {
         let full_name = full_name.clone();
         resource(
@@ -134,62 +144,73 @@ fn detail(app: App, full_name: String, number: u64) -> impl IntoView {
                         context,
                         full_name,
                         number,
-                        Some(tick > 0),
+                        Some(tick > 0 || fresh),
                     )
                 });
                 async move { Loaded::new(request.await) }
             },
         )
     };
-    loaded(data, move |discussion: &GitHubPullRequestDiscussion| {
-        let pull = &discussion.pull_request;
-        let discussion = Arc::new(discussion.clone());
-        let full_name = full_name.clone();
-        let choice = move |value: Page, label: &'static str| {
-            segmented_option(label)
-                .selected(move || page.get() == value)
-                .on_select(move || page.set(value))
-        };
-        kit::fill().children((
-            kit::bar().children((
-                kit::heading(pull.title.clone()),
-                kit::spacer(),
-                actions(app, full_name.clone(), pull),
-            )),
-            kit::bar().children((
-                segmented().children((
-                    choice(Page::Discussion, "讨论"),
-                    choice(Page::Checks, "检查"),
-                    choice(Page::Files, "文件"),
+    inbox::loaded(
+        context,
+        data,
+        move |discussion: &GitHubPullRequestDiscussion| {
+            let pull = &discussion.pull_request;
+            let discussion = Arc::new(discussion.clone());
+            let full_name = full_name.clone();
+            let choice = move |value: Page, label: &'static str| {
+                segmented_option(label)
+                    .selected(move || page.get() == value)
+                    .on_select(move || page.set(value))
+            };
+            kit::fill().children((
+                kit::bar().children((
+                    kit::heading(pull.title.clone()),
+                    kit::spacer(),
+                    context.map(Context::controls),
+                    actions(app, full_name.clone(), pull, context),
                 )),
-                kit::badge(state_label(pull).0, state_label(pull).1),
-                kit::facts([
-                    format!("#{number}"),
-                    pull.author.clone(),
-                    format!("{} → {}", pull.head_branch, pull.base_branch),
-                ]),
-            )),
-            dynamic(page, move |page: &Page| -> AnyView {
-                match page {
-                    Page::Discussion => kit::scroll((
-                        conversation::markdown(
-                            app,
-                            discussion.pull_request.body.as_deref().unwrap_or_default(),
-                        ),
-                        conversation::timeline(app, &full_name, &discussion.timeline),
-                        conversation::reply(app, full_name.clone(), number),
-                    ))
-                    .into_any(),
-                    Page::Checks => checks(app, full_name.clone(), number).into_any(),
-                    Page::Files => files(app, full_name.clone(), number).into_any(),
-                }
-            })
-            .grow(),
-        ))
-    })
+                context.map(Context::facts),
+                kit::bar().children((
+                    segmented().children((
+                        choice(Page::Discussion, "讨论"),
+                        choice(Page::Checks, "检查"),
+                        choice(Page::Files, "文件"),
+                    )),
+                    kit::badge(state_label(pull).0, state_label(pull).1),
+                    kit::facts([
+                        format!("#{number}"),
+                        pull.author.clone(),
+                        format!("{} → {}", pull.head_branch, pull.base_branch),
+                    ]),
+                )),
+                dynamic(page, move |page: &Page| -> AnyView {
+                    match page {
+                        Page::Discussion => kit::scroll((
+                            conversation::markdown(
+                                app,
+                                discussion.pull_request.body.as_deref().unwrap_or_default(),
+                            ),
+                            conversation::timeline(app, &full_name, &discussion.timeline),
+                            conversation::reply(app, full_name.clone(), number),
+                        ))
+                        .into_any(),
+                        Page::Checks => checks(app, full_name.clone(), number).into_any(),
+                        Page::Files => files(app, full_name.clone(), number).into_any(),
+                    }
+                })
+                .grow(),
+            ))
+        },
+    )
 }
 
-fn actions(app: App, full_name: String, pull: &GitHubPullRequest) -> impl IntoView + use<> {
+fn actions(
+    app: App,
+    full_name: String,
+    pull: &GitHubPullRequest,
+    context: Option<Context>,
+) -> impl IntoView + use<> {
     let number = pull.number;
     let open = pull.state == "open" && !pull.merged;
     let url = pull.html_url.clone();
@@ -210,10 +231,15 @@ fn actions(app: App, full_name: String, pull: &GitHubPullRequest) -> impl IntoVi
     };
     let (edit_name, handoff_name, handoff_pull) =
         (full_name.clone(), full_name.clone(), pull.clone());
+    // 只合并看过的提交;之后有新提交时 GitHub 会拒绝。
+    let reviewed = untrack(|| context.and_then(Context::head_sha));
+    let sha = reviewed.clone();
+    let (update_name, update_sha) = (full_name.clone(), reviewed.clone());
+    let merge_name = full_name.clone();
     let merge = move |method: &'static str| {
-        let full_name = full_name.clone();
+        let (full_name, sha) = (merge_name.clone(), sha.clone());
         move || {
-            let full_name = full_name.clone();
+            let (full_name, sha) = (full_name.clone(), sha.clone());
             app.confirm(
                 format!("合并 #{number}"),
                 match method {
@@ -227,6 +253,7 @@ fn actions(app: App, full_name: String, pull: &GitHubPullRequest) -> impl IntoVi
                     let full_name = full_name.clone();
                     let request = GitHubMergePullRequestRequest {
                         method: Some(method.to_owned()),
+                        sha: sha.clone(),
                         ..Default::default()
                     };
                     app.operate_github(
@@ -240,22 +267,72 @@ fn actions(app: App, full_name: String, pull: &GitHubPullRequest) -> impl IntoVi
             );
         }
     };
-    let close = merge_free_close(app, number);
-    row().gap(8).children((
-        open.then(|| {
-            blocked.map_or_else(
-                || {
-                    kit::primary("压缩合并", icons::GIT_MERGE)
-                        .disabled(move || app.busy.with(Option::is_some))
-                        .on_activate(merge("squash"))
+    let close = close_pull(app, full_name.clone(), number);
+    let squash = merge("squash");
+    let (threads_name, threads_pull) = (full_name, pull.clone());
+    let main = dynamic(
+        move || {
+            let outdated = context.is_some_and(|context| context.head_sha() != reviewed);
+            (context.and_then(Context::action), outdated)
+        },
+        move |(action, outdated): &(Option<InboxAction>, bool)| {
+            if !open {
+                return ().into_any();
+            }
+            let busy = move || app.busy.with(Option::is_some);
+            if *outdated {
+                return kit::primary("有新提交,重新载入", icons::REFRESH)
+                    .on_activate(move || app.refresh_tick.update(|tick| *tick += 1))
+                    .into_any();
+            }
+            match (action, blocked) {
+                // 还有别的事没处理完时,合并留在菜单里。
+                (Some(InboxAction::ViewThreads), _) => {
+                    let (full_name, pull) = (threads_name.clone(), threads_pull.clone());
+                    kit::primary("交给 LiliaCode", icons::SEND)
+                        .disabled(busy)
+                        .on_activate(move || app.hand_off_review(full_name.clone(), pull.clone()))
                         .into_any()
+                }
+                (Some(InboxAction::UpdateBranch), _) => {
+                    let (full_name, sha) = (update_name.clone(), update_sha.clone());
+                    kit::primary("更新分支", icons::REFRESH)
+                        .disabled(busy)
+                        .on_activate(move || {
+                            let (full_name, sha) = (full_name.clone(), sha.clone());
+                            app.operate_github(
+                                "更新分支",
+                                move |context| {
+                                    github::github_update_pull_request_branch(
+                                        context, full_name, number, sha,
+                                    )
+                                },
+                                |()| {},
+                            );
+                        })
+                        .into_any()
+                }
+                (Some(InboxAction::ResolvePullConflict), _) => match app.key_for(&threads_name) {
+                    key @ RepoKey::Local(_) => kit::primary("打开本地仓库", icons::FOLDER_OPEN)
+                        .on_activate(move || app.open_repo(key.clone(), Tab::Branches))
+                        .into_any(),
+                    RepoKey::Remote(_) => ().into_any(),
                 },
-                |reason| kit::badge(reason, StatusTone::Warning).into_any(),
-            )
-        }),
+                (Some(action), _) if *action != InboxAction::Merge => ().into_any(),
+                (_, Some(reason)) => kit::badge(reason, StatusTone::Warning).into_any(),
+                (_, None) => kit::primary("压缩合并", icons::GIT_MERGE)
+                    .disabled(busy)
+                    .on_activate(squash.clone())
+                    .into_any(),
+            }
+        },
+    );
+    row().gap(8).children((
+        main,
         more_menu().children((
             (open && blocked.is_none()).then(|| {
                 (
+                    context.map(|_| menu_item("压缩合并", false, merge("squash"))),
                     menu_item("创建合并提交", false, merge("merge")),
                     menu_item("变基合并", false, merge("rebase")),
                 )
@@ -279,17 +356,16 @@ fn actions(app: App, full_name: String, pull: &GitHubPullRequest) -> impl IntoVi
     ))
 }
 
-fn merge_free_close(app: App, number: u64) -> impl Fn() + Send + 'static {
+fn close_pull(app: App, full_name: String, number: u64) -> impl Fn() + Send + 'static {
     move || {
+        let full_name = full_name.clone();
         app.confirm(
             format!("关闭 #{number}"),
             "不会合并,之后可以在 GitHub 重新打开。",
             "关闭",
             true,
             move || {
-                let Some(full_name) = app.full_name_untracked() else {
-                    return;
-                };
+                let full_name = full_name.clone();
                 let request = GitHubUpdatePullRequestRequest {
                     state: Some("closed".to_owned()),
                     ..Default::default()
@@ -327,10 +403,11 @@ pub fn conclusion(status: &str, conclusion: Option<&str>) -> (&'static str, Stat
 }
 
 fn checks(app: App, full_name: String, number: u64) -> impl IntoView {
+    let request_name = full_name.clone();
     let data = resource(
         move || app.refresh_tick.get(),
         move |_| {
-            let full_name = full_name.clone();
+            let full_name = request_name.clone();
             let request = app.call(move |context| {
                 github::github_list_pull_request_checks(context, full_name, number, Some(true))
             });
@@ -341,7 +418,7 @@ fn checks(app: App, full_name: String, number: u64) -> impl IntoView {
         if checks.is_empty() {
             return kit::empty(icons::CIRCLE_CHECK, "没有检查", "");
         }
-        let checks = checks.clone();
+        let (checks, full_name) = (checks.clone(), full_name.clone());
         let checks = computed(move || checks.clone());
         kit::scroll(
             each(
@@ -364,9 +441,14 @@ fn checks(app: App, full_name: String, number: u64) -> impl IntoView {
                         tone,
                     })
                     .read_only(url.is_none())
-                    .on_activate(move || {
-                        if let Some(url) = &url {
-                            app.open_url(url.clone());
+                    .on_activate({
+                        let full_name = full_name.clone();
+                        move || {
+                            let Some(url) = &url else { return };
+                            match run_id(url) {
+                                Some(run_id) => app.open_run(&full_name, run_id),
+                                None => app.open_url(url.clone()),
+                            }
                         }
                     })
                 },
@@ -375,6 +457,14 @@ fn checks(app: App, full_name: String, number: u64) -> impl IntoView {
         )
         .into_any()
     })
+}
+
+/// 检查属于 GitHub Actions 时,从链接里取出运行编号。
+fn run_id(url: &str) -> Option<u64> {
+    let (_, rest) = url
+        .strip_prefix("https://github.com/")?
+        .split_once("/actions/runs/")?;
+    rest.split('/').next()?.parse().ok()
 }
 
 fn files(app: App, full_name: String, number: u64) -> impl IntoView {

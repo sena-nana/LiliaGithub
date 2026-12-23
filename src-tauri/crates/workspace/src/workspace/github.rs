@@ -8391,6 +8391,39 @@ pub async fn github_update_pull_request(
     .await
 }
 
+/// 把目标分支并入 PR 分支。`head_sha` 不再是最新提交时 GitHub 会拒绝。
+pub async fn github_update_pull_request_branch(
+    app: AppHandle,
+    repo_full_name: String,
+    pull_number: u64,
+    head_sha: Option<String>,
+) -> Result<(), String> {
+    run_core_operation(
+        app.clone(),
+        OperationKind::GitHubWrite,
+        "更新 Pull Request 分支",
+        move || {
+            let failure = "更新 Pull Request 分支失败";
+            let (_binding, token) = github_require_token(&app)?;
+            let url = format!(
+                "{}/pulls/{pull_number}/update-branch",
+                github_repo_api_url(&repo_full_name)?
+            );
+            let payload: HashMap<_, _> = head_sha
+                .map(|sha| ("expected_head_sha", sha))
+                .into_iter()
+                .collect();
+            let request = github_headers(build_client(&app)?.put(url).json(&payload), Some(&token));
+            let response = github_send(&app, failure, request)?;
+            if !response.status().is_success() {
+                return Err(github_http_error(failure, response));
+            }
+            clear_github_project_pull_request_cache(&app, &repo_full_name, &token)
+        },
+    )
+    .await
+}
+
 pub async fn github_merge_pull_request(
     app: AppHandle,
     repo_full_name: String,

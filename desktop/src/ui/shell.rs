@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use lilia_github_contracts::inbox::InboxGroup;
 use lilia_github_contracts::workspace::{RepoSummary, WorkspaceCatalogEntry};
 use lilia_github_workspace::workspace as backend;
 use nana_ui::icons_tabler as icons;
@@ -174,7 +175,7 @@ fn sidebar(app: App) -> impl IntoView {
     let inbox_count = computed(move || {
         app.inbox()
             .iter()
-            .filter(|item| item.bucket == crate::attention::Bucket::Attention)
+            .filter(|item| item.group == InboxGroup::Action && !item.hidden)
             .count()
     });
     let top = column().gap(2).children((

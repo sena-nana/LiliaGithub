@@ -2103,6 +2103,9 @@ pub async fn workspace_discover_repos(app: AppHandle) -> Result<Vec<RepoSummary>
                 apply_workspace_repo_binding(summary, &settings);
             }
             sort_repos(&mut repos);
+            for summary in &repos {
+                let _ = write_startup_repo_summary(&app, &settings, summary);
+            }
             Ok(repos)
         },
     )

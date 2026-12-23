@@ -24,6 +24,7 @@ use super::files;
 use super::pulls::conclusion;
 use crate::format::{file_size, now_seconds, parse_github_time, relative_github_time};
 use crate::state::App;
+use crate::ui::inbox::{self, Context};
 use crate::workflow_graph::{self, Node};
 
 const RERUN_WINDOW_SECONDS: i64 = 30 * 86_400;
@@ -63,7 +64,7 @@ pub fn view(app: App, full_name: String) -> impl IntoView {
         detail: Box::new(move |key| {
             key.parse().map_or_else(
                 |_| ().into_any(),
-                |id| detail(app, full_name.clone(), id).into_any(),
+                |id| detail(app, full_name.clone(), id, None).into_any(),
             )
         }),
     })
@@ -116,7 +117,7 @@ enum Page {
     Artifacts,
 }
 
-fn detail(app: App, full_name: String, run_id: u64) -> impl IntoView {
+pub fn detail(app: App, full_name: String, run_id: u64, context: Option<Context>) -> impl IntoView {
     let page = signal(Page::Jobs);
     let job = signal(None::<String>);
     let data = {
@@ -132,7 +133,7 @@ fn detail(app: App, full_name: String, run_id: u64) -> impl IntoView {
             },
         )
     };
-    loaded(data, move |detail: &GitHubWorkflowRunDetail| {
+    inbox::loaded(context, data, move |detail: &GitHubWorkflowRunDetail| {
         let run = &detail.run;
         let url = run.html_url.clone();
         let (rerun, cancel) = (full_name.clone(), full_name.clone());
@@ -143,10 +144,15 @@ fn detail(app: App, full_name: String, run_id: u64) -> impl IntoView {
         let (has_graph, has_artifacts) = (!nodes.is_empty(), !detail.artifacts.is_empty());
         let handoff = has_failed(run).then(|| {
             let (full_name, detail) = (full_name.clone(), detail.clone());
-            menu_item("交给 LiliaCode 修复", false, move || {
-                app.hand_off_failure(full_name.clone(), detail.clone());
-            })
+            move || app.hand_off_failure(full_name.clone(), detail.clone())
         });
+        // 收件箱里的失败以修好为目标,重跑退为次要操作。
+        let (hand_off, hand_off_item) = if context.is_some() {
+            (handoff, None)
+        } else {
+            (None, handoff)
+        };
+        let secondary = hand_off.is_some();
         let detail = Arc::new(detail.clone());
         let choice = move |value: Page, label: &'static str| {
             segmented_option(label)
@@ -171,6 +177,7 @@ fn detail(app: App, full_name: String, run_id: u64) -> impl IntoView {
                     run.display_title.clone()
                 }),
                 kit::spacer(),
+                context.map(Context::controls),
                 can_cancel(run).then(|| {
                     kit::action("取消运行", icons::PLAYER_STOP)
                         .disabled(move || app.busy.with(Option::is_some))
@@ -186,7 +193,12 @@ fn detail(app: App, full_name: String, run_id: u64) -> impl IntoView {
                         })
                 }),
                 can_rerun(run, now_seconds()).then(|| {
-                    kit::primary("重跑失败任务", icons::REFRESH)
+                    let button = if secondary {
+                        kit::action("重跑失败任务", icons::REFRESH)
+                    } else {
+                        kit::primary("重跑失败任务", icons::REFRESH)
+                    };
+                    button
                         .disabled(move || app.busy.with(Option::is_some))
                         .on_activate(move || {
                             let full_name = rerun.clone();
@@ -201,8 +213,13 @@ fn detail(app: App, full_name: String, run_id: u64) -> impl IntoView {
                             );
                         })
                 }),
+                hand_off.map(|hand_off| {
+                    kit::primary("交给 LiliaCode", icons::SEND)
+                        .disabled(move || app.busy.with(Option::is_some))
+                        .on_activate(hand_off)
+                }),
                 more_menu().children((
-                    handoff,
+                    hand_off_item.map(|hand_off| menu_item("交给 LiliaCode 修复", false, hand_off)),
                     menu_item("在 GitHub 查看", false, move || {
                         app.open_url(url.clone())
                     }),

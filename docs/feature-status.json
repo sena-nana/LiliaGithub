@@ -298,8 +298,7 @@
         },
         {
           "id": "trusted-inbox",
-          "complete": false,
-          "milestone": "M1",
+          "complete": true,
           "text": {
             "en": "Inbox with scheduled refresh, only currently valid items, and dismiss and snooze.",
             "zh-CN": "定时刷新、只保留当前有效事项、可忽略和稍后处理的收件箱。"

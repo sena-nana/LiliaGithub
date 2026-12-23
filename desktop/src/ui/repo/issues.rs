@@ -8,10 +8,11 @@ use nana_ui::icons_tabler as icons;
 use nana_ui::runtime::StatusTone;
 use nana_ui::runtime::view::{IntoView, computed, resource, signal};
 
-use super::super::kit::{self, Loaded, Record, loaded};
+use super::super::kit::{self, Loaded, Record};
 use super::conversation::{self, Editable};
 use crate::format::relative_github_time;
 use crate::state::{App, Overlay};
+use crate::ui::inbox::{self, Context};
 
 pub fn view(app: App, full_name: String) -> impl IntoView {
     let state = signal("open");
@@ -63,7 +64,7 @@ pub fn view(app: App, full_name: String) -> impl IntoView {
         detail: Box::new(move |key| {
             key.parse().map_or_else(
                 |_| ().into_any(),
-                |number| detail(app, full_name.clone(), number).into_any(),
+                |number| detail(app, full_name.clone(), number, None).into_any(),
             )
         }),
     })
@@ -91,7 +92,9 @@ fn record(issue: &GitHubIssue) -> Record {
     }
 }
 
-fn detail(app: App, full_name: String, number: u64) -> impl IntoView {
+pub fn detail(app: App, full_name: String, number: u64, context: Option<Context>) -> impl IntoView {
+    // 收件箱据此做决定,不使用上次保存的内容。
+    let fresh = context.is_some();
     let data = {
         let full_name = full_name.clone();
         resource(
@@ -99,13 +102,18 @@ fn detail(app: App, full_name: String, number: u64) -> impl IntoView {
             move |tick| {
                 let full_name = full_name.clone();
                 let request = app.call(move |context| {
-                    github::github_get_issue_discussion(context, full_name, number, Some(tick > 0))
+                    github::github_get_issue_discussion(
+                        context,
+                        full_name,
+                        number,
+                        Some(tick > 0 || fresh),
+                    )
                 });
                 async move { Loaded::new(request.await) }
             },
         )
     };
-    loaded(data, move |discussion: &GitHubIssueDiscussion| {
+    inbox::loaded(context, data, move |discussion: &GitHubIssueDiscussion| {
         let issue = &discussion.issue;
         let open = issue.state == "open";
         let url = issue.html_url.clone();
@@ -114,6 +122,7 @@ fn detail(app: App, full_name: String, number: u64) -> impl IntoView {
             kit::bar().children((
                 kit::heading(issue.title.clone()),
                 kit::spacer(),
+                context.map(Context::controls),
                 kit::action("编辑", icons::PENCIL).on_activate({
                     let full_name = full_name.clone();
                     let editable = Editable {

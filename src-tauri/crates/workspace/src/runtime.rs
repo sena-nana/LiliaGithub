@@ -8,6 +8,7 @@ use serde_json::Value as JsonValue;
 
 use crate::task_runtime::{CancelResult, TaskHandle, TaskJob, TaskSpec, WorkspaceTaskRuntime};
 use crate::workspace::github::GitHubRuntimeState;
+use crate::workspace::inbox::InboxRuntimeState;
 use crate::workspace::launch::LaunchRuntimeState;
 use crate::workspace::operations::OperationRegistry;
 use crate::workspace::refresh::RefreshRuntimeState;
@@ -95,6 +96,7 @@ struct WorkspaceAppStateInner {
     repo_guards: RepoGuardRuntimeState,
     launch_runtime: LaunchRuntimeState,
     github_runtime: GitHubRuntimeState,
+    inbox_runtime: InboxRuntimeState,
     settings_runtime: SettingsRuntimeState,
     shutdown: AtomicBool,
 }
@@ -136,6 +138,7 @@ impl WorkspaceAppState {
                 repo_guards: RepoGuardRuntimeState::default(),
                 launch_runtime: LaunchRuntimeState::default(),
                 github_runtime: GitHubRuntimeState::default(),
+                inbox_runtime: InboxRuntimeState::default(),
                 settings_runtime: SettingsRuntimeState::default(),
                 shutdown: AtomicBool::new(false),
             }),
@@ -230,6 +233,14 @@ impl WorkspaceContext {
 
     pub(crate) fn launch_runtime(&self) -> &LaunchRuntimeState {
         &self.app_state.inner.launch_runtime
+    }
+
+    pub(crate) fn is_shut_down(&self) -> bool {
+        self.app_state.inner.shutdown.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn inbox_runtime(&self) -> &InboxRuntimeState {
+        &self.app_state.inner.inbox_runtime
     }
 
     pub(crate) fn github_runtime(&self) -> &GitHubRuntimeState {

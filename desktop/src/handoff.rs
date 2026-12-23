@@ -354,6 +354,7 @@ impl App {
     }
 
     fn handed_off(self, status: LiliaCodeTaskHandoffStatus) {
+        self.reload_inbox_state();
         if status.status != "accepted" {
             self.notify(StatusTone::Info, "已交给 LiliaCode", "正在等待它接收。");
             return;

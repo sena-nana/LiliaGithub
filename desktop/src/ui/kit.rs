@@ -56,6 +56,18 @@ pub fn scroll(content: impl IntoView) -> impl IntoView {
     )
 }
 
+/// 可滚动的分组清单,边距与 [`records`] 一致。
+pub fn scroll_list(content: impl IntoView) -> impl IntoView {
+    widget(ScrollView::fill(ScrollAxes::Vertical)).children(
+        widget(
+            Stack::column(0.0)
+                .gap_step(SpacingStep::Md)
+                .padding_step(SpacingStep::Sm, SpacingStep::Xs),
+        )
+        .children(content),
+    )
+}
+
 /// 左侧清单、右侧详情。
 pub fn split(width: f32, list: impl IntoView, detail: impl IntoView) -> impl IntoView {
     let model = SplitPaneModel::new(SplitAxis::Horizontal, width, 240.0, 560.0);
@@ -182,13 +194,29 @@ where
     T: Send + Sync + 'static,
     V: IntoView,
 {
+    loaded_or(data, || (), view)
+}
+
+/// 同 [`loaded`],读取失败时在上方保留 `controls`。
+pub fn loaded_or<T, V, C>(
+    data: Resource<Loaded<T>>,
+    controls: impl Fn() -> C + Send + 'static,
+    view: impl Fn(&T) -> V + Send + 'static,
+) -> impl IntoView
+where
+    T: Send + Sync + 'static,
+    V: IntoView,
+    C: IntoView,
+{
     dynamic(
         move || data.get(),
         move |state: &Option<Loaded<T>>| match state {
             None => loading(),
             Some(loaded) => match loaded.result.as_ref() {
                 Ok(value) => view(value).into_any(),
-                Err(message) => failure(message.clone(), move || data.refetch()),
+                Err(message) => fill()
+                    .children((controls(), failure(message.clone(), move || data.refetch())))
+                    .into_any(),
             },
         },
     )

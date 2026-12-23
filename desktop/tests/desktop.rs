@@ -369,6 +369,8 @@ fn staging_committing_and_syncing_reach_the_real_repository() {
     let Some(mut screen) = Screen::open(&sandbox) else {
         return;
     };
+    // 没有登录也能处理本地事项。
+    screen.see("2 个文件未提交");
     screen.shot("01-inbox");
     screen.press("全部仓库");
     screen.shot("02-repositories");
@@ -783,9 +785,34 @@ fn signing_in_opens_the_github_pages_and_their_actions_take_effect() {
     screen.shot("50-sign-in");
     screen.wait("登录完成", |app| app.signed_in.get_untracked());
     screen.wait("收件箱读取", |app| {
-        app.attention.with_untracked(Option::is_some) && !app.inbox_loading.get_untracked()
+        app.inbox_remote.with_untracked(Option::is_some) && !app.inbox_loading.get_untracked()
     });
+    // 最先看到的是失败的运行,日志就在右边。
+    screen.see("main 的 CI 失败");
+    screen.see("test sync::remote_changed");
     screen.shot("51-inbox");
+    screen.press("忽略");
+    screen.gone("main 的 CI 失败");
+    // 处理完一条自动换到下一条:请求我审查的 PR。
+    screen.see("remote_changed()");
+    screen.see("与 main 没有冲突");
+    screen.shot("70-inbox-pull");
+    screen.press("已忽略与稍后 1");
+    screen.see("main 的 CI 失败");
+    screen.press("main 的 CI 失败");
+    screen.press("移回收件箱");
+    screen.gone("移回收件箱");
+    screen.press("深色主题下分隔线过淡");
+    screen.see("mika 等你回复");
+    screen.fill("回复", "下个版本会调亮");
+    // 后台刷新不会清掉写了一半的回复。
+    screen.app().load_inbox(None);
+    screen.wait("后台刷新", |app| !app.inbox_loading.get_untracked());
+    screen.press("发送");
+    screen.finish("在收件箱里回复", |_| true);
+    screen.see("下个版本会调亮");
+    screen.gone("mika 等你回复");
+    screen.shot("71-inbox-replied");
     screen.press("全部仓库");
     screen.press("GitHub");
     screen.see("cirrus");

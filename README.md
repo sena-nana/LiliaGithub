@@ -115,7 +115,7 @@ The list below is generated from the project's canonical feature-status data. On
 - [x] Home Attention / Today / Continue decisions with reasons, next actions, review requests, assigned pull requests, failed workflows, local blockers, and recoverable workspace context.
 - [x] Structured LiliaCode fix-task handoff from full pull request reviews and failed workflows, with source context, acceptance criteria, and result return path.
 - [x] Multiple named workspaces with multiple roots and workspace-specific preferences.
-- [ ] Inbox with scheduled refresh, only currently valid items, and dismiss and snooze. `M1`
+- [x] Inbox with scheduled refresh, only currently valid items, and dismiss and snooze.
 - [ ] Reviewing, merging, and handling failures directly inside the inbox. `M2`
 - [ ] LiliaCode task progress and results returned to the inbox. `M2`
 
