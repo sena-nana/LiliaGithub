@@ -260,6 +260,11 @@ jobs:
         env:
           NANA_AUTHENTICODE_CERT_SHA1: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
         run: |
+          if ($env:NANA_AUTHENTICODE_CERT_SHA1) {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+            if (-not $signtool) { throw "signtool.exe was not found." }
+            $env:NANA_SIGNTOOL = $signtool.FullName
+          }
           cargo build --locked --profile dist
           if ($LASTEXITCODE -ne 0) { throw "Build failed." }
           nana-packager package --config nana-package.toml --exe target/dist/lilia-github.exe --out target/package
