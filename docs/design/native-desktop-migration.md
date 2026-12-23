@@ -82,7 +82,7 @@ desktop/                                  NanaUI 原生端
 - **左列表、右详情**:改动、历史、Issue、PR、Actions、Release 使用同一结构;提交框固定在改动列表底部。
 - **先确认再丢失**:丢弃改动、删除分支、合并 PR、带着冲突标记完成处理,都会先说明后果。
 
-快捷键:Ctrl+K 搜索,Ctrl+1 收件箱,Ctrl+2 全部仓库,Ctrl+, 设置,Ctrl+R 刷新,Ctrl+S 保存冲突文件,Ctrl+Enter 提交。
+快捷键:Ctrl+K 搜索,Ctrl+1 收件箱,Ctrl+2 全部仓库,Ctrl+, 设置,Ctrl+R 刷新,Ctrl+S 同步当前仓库,Ctrl+O 添加仓库,Ctrl+Enter 提交。
 
 ## 功能对照
 
