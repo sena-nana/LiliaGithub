@@ -6,11 +6,12 @@ const base = process.env.GITHUB_ACTIONS && isProjectPages ? `/${repository}/` : 
 
 export default defineConfig({
   title: "LiliaGithub",
-  description: "A desktop workbench for local Git and day-to-day GitHub operations.",
+  description: "An inbox and workbench for developers who maintain many repositories.",
   base,
   themeConfig: {
-    nav: [{ text: "开发启动", link: "/guide/development" }],
+    nav: [{ text: "产品定位", link: "/product" }, { text: "开发启动", link: "/guide/development" }],
     sidebar: [
+      { text: "产品定位与路线图", link: "/product" },
       {
         text: "指南",
         items: [

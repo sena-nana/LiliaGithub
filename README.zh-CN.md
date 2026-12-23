@@ -4,7 +4,7 @@
 
 > **开发状态声明**
 >
-> LiliaGithub 当前处于 1.0 收尾稳定性阶段。核心仓库工作流和 GitHub 协作查看已经可用，当前重点是稳定关键路径、补齐诊断恢复和完成发布验证。重要仓库工作应保存在 Git 和 GitHub 中，不要只依赖应用本地状态。
+> LiliaGithub 处于 1.0 beta。核心仓库工作流和 GitHub 协作已经可用，界面正在从 Tauri 迁移到原生桌面端。当前重点是让收件箱可信、并能当场处理完。重要仓库工作应保存在 Git 和 GitHub 中，不要只依赖应用本地状态。
 
 <p align="center">
   <img src="./src-tauri/icons/icon.png" width="128" alt="LiliaGithub logo" />
@@ -18,7 +18,7 @@
   </a>
 </p>
 
-<p align="center"><strong>面向本地 Git 和日常 GitHub 操作的桌面工作台。</strong></p>
+<p align="center"><strong>独立维护者的收件箱与处理台：打开就知道哪个仓库需要你，并且当场处理完。</strong></p>
 
 <p align="center">LiliaGithub 将本地多仓库状态、单仓库操作、GitHub 项目查看、个人工作区管理和推送活动跟踪整合进一个紧凑的桌面应用。</p>
 
@@ -38,15 +38,18 @@
 
 ## 产品定位
 
-LiliaGithub 是 Lilia 系列中面向 Git 与 GitHub 的桌面工作区。它服务于同时维护多个仓库的开发者，集中回答哪些工作需要关注，并减少完成日常协作时反复返回网页端的次数。
+LiliaGithub 面向一个人维护很多仓库的开发者，其中相当一部分改动由 Agent 和 Dependabot 提交。它回答三个问题：哪里需要处理、能不能合并、仓库是不是最新，并让你在应用里直接处理完。
 
-产品明确优先处理聚焦的开发决策和可恢复工作流，而不是追求 GitHub 网页端能力对齐。Git 和 GitHub 始终作为业务真值；少见管理操作、组织策略及不适合桌面工作区的高级能力继续由网页端兜底。
+它不追求与 GitHub 网页端对齐。Git 和 GitHub 始终是业务真值，仓库规则、权限和组织管理等低频操作继续在网页端完成。改代码的工作交给 LiliaCode。
+
+用户故事、收件箱规则、界面方向和不做的内容见[产品定位与路线图](docs/product.md)。
 
 ## 阶段目标
 
-- `1.0 收尾稳定性`：稳定现有本地 Git、GitHub 协作、Actions、Release、快速启动和打包发布关键路径，补齐恢复指引、失败诊断和发布验收。
-- `协作与关注`：在应用内完成高频 review、评论和首页待处理 Attention 工作流。
-- `聚焦扩展`：在不复制完整 GitHub 网页端的前提下，补充从 Pull Request Review 到 LiliaCode 的交接、多工作区、账号活动、Projects V2 上下文和 Actions 控制。
+- `M1 可信的收件箱`：去除噪音，定时刷新，可以忽略和稍后处理，新事项有系统通知。
+- `M2 当场处理`：在收件箱内审查、合并和处理失败，批量合并依赖更新，收回 LiliaCode 的结果。
+- `M3 切换`：原生端取代 Tauri 界面，签名安装包和自动更新可用。
+- `M4 补全`：按段暂存、修改上次提交、手动触发 workflow、跨仓库搜索。
 
 ## Lilia 系列
 
@@ -58,7 +61,7 @@ LiliaGithub 聚焦 GitHub 工作区周边的仓库操作。它通过 LiliaUI 使
 
 - 工作区优先的仓库视图：扫描本地工作区，将仓库状态、分支、变更、历史和同步状态放在同一套界面里。
 - 聚焦单仓库操作：在单仓库界面完成暂存、提交、pull、push、checkout、必要时打开远端页面和打开本地文件夹。
-- GitHub 项目查看：把仓库、issue、pull request、review、release 和 project 看板信息带入桌面端，减少频繁切换浏览器。
+- GitHub 项目查看：把仓库、issue、pull request、review、release 和 discussion 信息带入桌面端，减少频繁切换浏览器。
 - 项目总览与个人控制：在项目总览查看仓库状态和待处理 Attention，并通过各自页面管理账号仓库、关注仓库和个人偏好。
 - 推送活动回顾：在管理仓库的同一界面查看最近推送、待推送变更、CI / release 结果和同步问题。
 - 快速启动命令：保存仓库启动目标，轮询运行状态，并查看最近输出日志，而不是把主工作区改造成纯终端界面。
@@ -69,7 +72,7 @@ LiliaGithub 聚焦 GitHub 工作区周边的仓库操作。它通过 LiliaUI 使
 
 <!-- 由 docs/feature-status.json 通过 scripts/sync-feature-status.mjs 生成。请修改数据源后运行 yarn feature-status:generate。 -->
 
-以下内容由项目的 Feature Status 单一真值生成。只有当前 main 分支上可用的用户功能才会标记为完成。最近核对时间：2026-07-22。
+以下内容由项目的 Feature Status 单一真值生成。只有当前 main 分支上可用的用户功能才会标记为完成。最近核对时间：2026-12-23。
 
 ### 本地 Git 和仓库管理
 
@@ -79,6 +82,8 @@ LiliaGithub 聚焦 GitHub 工作区周边的仓库操作。它通过 LiliaUI 使
 - [x] pull / push 批量预检和队列执行。
 - [x] GitHub 设备码授权和系统钥匙串凭证复用。
 - [x] 应用内冲突、同步失败和多步骤恢复指引。
+- [ ] 后台检查所有仓库的远端更新。 `M1`
+- [ ] 按段暂存和修改上次提交。 `M4`
 
 ### GitHub 项目和协作视图
 
@@ -94,8 +99,11 @@ LiliaGithub 聚焦 GitHub 工作区周边的仓库操作。它通过 LiliaUI 使
 - [x] GitHub Discussions 浏览、详情查看和主题创建。
 - [x] 包含 Changed Files、thread、回复和 review 提交的完整 Pull Request Code Review。
 - [x] 具备可恢复写入的 Issue、Pull Request 和 Discussion 评论往返。
-- [ ] 与工作项模型联通的 Projects V2 浏览和常用字段更新。 `P2`
-- [ ] Actions workflow dispatch、运行取消和部署审批控制。 `P2`
+- [x] 取消 Actions 运行(原生端)。
+- [ ] PR 检出到本地、解决审查讨论，以及结合检查结果的合并。 `M2`
+- [ ] 跨仓库批量合并依赖更新 PR。 `M2`
+- [ ] 手动触发 Actions workflow。 `M4`
+- [ ] 跨仓库搜索 Issue 和 Pull Request。 `M4`
 
 ### 个人工作区
 
@@ -107,7 +115,9 @@ LiliaGithub 聚焦 GitHub 工作区周边的仓库操作。它通过 LiliaUI 使
 - [x] 首页 Attention / Today / Continue 决策视图，提供原因、下一步、Review 请求、已分配 Pull Request、失败 Workflow、本地阻塞和可恢复工作区上下文。
 - [x] 从完整 Pull Request Review 和失败 Workflow 发起结构化 LiliaCode 修复任务交接，包含来源上下文、验收条件和结果返回路径。
 - [x] 支持多个根目录和工作区独立偏好的多个命名工作区。
-- [ ] 支持类型、仓库和所有者范围筛选的应用内账号活动时间线。 `P1`
+- [ ] 定时刷新、只保留当前有效事项、可忽略和稍后处理的收件箱。 `M1`
+- [ ] 在收件箱内直接审查、合并和处理失败。 `M2`
+- [ ] LiliaCode 任务的进展和结果回到收件箱。 `M2`
 
 ### 快速启动
 
@@ -124,13 +134,16 @@ LiliaGithub 聚焦 GitHub 工作区周边的仓库操作。它通过 LiliaUI 使
 - [x] 浅色和深色主题。
 - [x] 仓库操作的右键菜单和确认弹层。
 - [x] 面向重复 GitHub 操作的键盘导航。
+- [ ] 新事项的系统通知。 `M1`
 
 ### 构建和发布
 
 - [x] Windows 桌面应用打包。
 - [x] 覆盖测试、构建、Rust 检查和 Feature Status 生成一致性的贡献者验证命令。
 - [x] GitHub Actions CI、文档构建和 release 打包工作流。
-- [ ] 签名安装包集成。 `1.0`
+- [ ] 签名安装包集成。 `M3`
+- [ ] 原生端取代 Tauri 界面。 `M3`
+- [ ] 应用自动更新。 `M3`
 
 ## 项目结构
 

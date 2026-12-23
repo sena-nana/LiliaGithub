@@ -4,7 +4,7 @@
 
 > **Development Status**
 >
-> LiliaGithub is now in the 1.0 closing stability phase. Core repository workflows and GitHub collaboration views are usable; the current focus is stabilizing critical paths, filling diagnostic and recovery gaps, and completing release validation. Keep important repository work in Git and GitHub, not only in the app's local state.
+> LiliaGithub is in 1.0 beta. Core repository workflows and GitHub collaboration are usable, and the interface is moving from Tauri to a native desktop app. The current focus is an inbox you can trust and act on in place. Keep important repository work in Git and GitHub, not only in the app's local state.
 
 <p align="center">
   <img src="./src-tauri/icons/icon.png" width="128" alt="LiliaGithub logo" />
@@ -18,7 +18,7 @@
   </a>
 </p>
 
-<p align="center"><strong>A desktop workbench for local Git and day-to-day GitHub operations.</strong></p>
+<p align="center"><strong>An inbox and workbench for solo maintainers: see which repository needs you, and deal with it on the spot.</strong></p>
 
 <p align="center">LiliaGithub brings local multi-repository status, focused repository operations, GitHub project visibility, personal workspace controls, and push activity tracking into one compact desktop app.</p>
 
@@ -38,15 +38,18 @@
 
 ## Product Positioning
 
-LiliaGithub is the Git and GitHub workspace in the Lilia family. It is built for developers who keep many repositories active and need one place to understand what needs attention and complete everyday collaboration without repeatedly returning to the web UI.
+LiliaGithub is for developers who maintain many repositories alone, with a good share of the changes submitted by agents and Dependabot. It answers three questions: what needs attention, what can be merged, and which repositories are out of date. It then lets you finish the work inside the app.
 
-The product deliberately prioritizes focused developer decisions and recoverable workflows over GitHub web parity. Git and GitHub remain the source of truth; the web UI remains the fallback for uncommon administration, organization policy, and advanced capabilities that do not belong in the desktop workspace.
+It does not aim for GitHub web parity. Git and GitHub remain the source of truth, and infrequent work such as repository rules, permissions, and organization management stays on the web. Code changes are handed to LiliaCode.
+
+User stories, inbox rules, interface direction, and non-goals are in the [product document](docs/product.md) (Chinese).
 
 ## Milestones
 
-- `1.0 Closing Stability`: stabilize the existing local Git, GitHub collaboration, Actions, Release, quick launch, and packaging paths, then close recovery guidance, failure diagnostics, and release validation gaps.
-- `Collaboration And Attention`: complete high-frequency review, comment, and home pending Attention workflows inside the app.
-- `Focused Extensions`: add pull request review handoff to LiliaCode, multiple workspaces, account activity, Projects V2 context, and Actions controls where they strengthen the personal developer workflow without copying the full GitHub web UI.
+- `M1 Trusted Inbox`: remove noise, refresh on a schedule, support dismiss and snooze, and notify about new items.
+- `M2 Act In Place`: review, merge, and handle failures inside the inbox, batch-merge dependency updates, and receive LiliaCode results.
+- `M3 Cut-Over`: replace the Tauri interface with the native app, with signed installers and automatic updates.
+- `M4 Completion`: hunk staging, amending the last commit, manual workflow dispatch, and cross-repository search.
 
 ## The Lilia Family
 
@@ -69,7 +72,7 @@ LiliaGithub focuses on repository operations around GitHub workspaces. It consum
 
 <!-- Generated from docs/feature-status.json by scripts/sync-feature-status.mjs. Edit the source, then run yarn feature-status:generate. -->
 
-The list below is generated from the project's canonical feature-status data. Only user-facing capabilities available on the current main branch are marked complete. Last checked: 2026-07-22.
+The list below is generated from the project's canonical feature-status data. Only user-facing capabilities available on the current main branch are marked complete. Last checked: 2026-12-23.
 
 ### Local Git And Repository Management
 
@@ -79,6 +82,8 @@ The list below is generated from the project's canonical feature-status data. On
 - [x] Pull / push batch preflight and queued execution.
 - [x] GitHub device-code authorization and system keychain credential reuse.
 - [x] Conflict, failed-sync, and multi-step recovery guidance inside the app.
+- [ ] Background remote checks for every repository. `M1`
+- [ ] Hunk staging and amending the last commit. `M4`
 
 ### GitHub Project And Collaboration View
 
@@ -94,8 +99,11 @@ The list below is generated from the project's canonical feature-status data. On
 - [x] GitHub Discussions browsing, detail view, and topic creation.
 - [x] Complete pull request code review with changed files, threads, replies, and review submission.
 - [x] Issue, pull request, and Discussion comment round-trips with recoverable writes.
-- [ ] Projects V2 browsing and common field updates connected to the work-item model. `P2`
-- [ ] Actions workflow dispatch, run cancellation, and deployment approval controls. `P2`
+- [x] Actions run cancellation (native app).
+- [ ] Pull request checkout, review thread resolution, and merging with check results in view. `M2`
+- [ ] Batch merging of dependency update pull requests across repositories. `M2`
+- [ ] Manual Actions workflow dispatch. `M4`
+- [ ] Issue and pull request search across repositories. `M4`
 
 ### Personal Workspace
 
@@ -107,7 +115,9 @@ The list below is generated from the project's canonical feature-status data. On
 - [x] Home Attention / Today / Continue decisions with reasons, next actions, review requests, assigned pull requests, failed workflows, local blockers, and recoverable workspace context.
 - [x] Structured LiliaCode fix-task handoff from full pull request reviews and failed workflows, with source context, acceptance criteria, and result return path.
 - [x] Multiple named workspaces with multiple roots and workspace-specific preferences.
-- [ ] In-app account activity timeline with type, repository, and owner-scope filters. `P1`
+- [ ] Inbox with scheduled refresh, only currently valid items, and dismiss and snooze. `M1`
+- [ ] Reviewing, merging, and handling failures directly inside the inbox. `M2`
+- [ ] LiliaCode task progress and results returned to the inbox. `M2`
 
 ### Quick Launch
 
@@ -124,13 +134,16 @@ The list below is generated from the project's canonical feature-status data. On
 - [x] Light and dark themes.
 - [x] Context menus and confirmation dialogs for repository actions.
 - [x] Keyboard navigation for repeated GitHub work.
+- [ ] System notifications for new items. `M1`
 
 ### Build And Release
 
 - [x] Windows desktop app packaging.
 - [x] Contributor verification command for tests, builds, Rust checks, and generated feature-status consistency.
 - [x] GitHub Actions CI, documentation build, and release packaging workflows.
-- [ ] Signed installer integration. `1.0`
+- [ ] Signed installer integration. `M3`
+- [ ] Native app replacing the Tauri interface. `M3`
+- [ ] Automatic application updates. `M3`
 
 ## Project Structure
 

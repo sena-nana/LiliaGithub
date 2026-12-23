@@ -22,6 +22,10 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely.
 - `$lilia-app-git`: 暂存、提交、推送、合并和依赖更新收口。
 - `$lilia-agent-debug`: Agent 调试入口、`data-agent-id`、`window.__liliaAgentDebug`、`yarn agent-debug:verify` 和 `tauri-driver` 调试验证。
 
+## 产品范围
+
+- 新增功能或调整界面前先看 `docs/product.md`:主用户、收件箱规则、路线图和不做的内容以它为准。
+
 ## 框架边界
 
 - LiliaGithub 的框架核心能力来自 LiliaUI: `@lilia/ui` 提供桌面壳层基础组件、TitleBar、Dropdown、ContextMenu、主题、圆角、全局滚动条、CSS token、shell/page 公共样式和公共 Agent 友好结构。

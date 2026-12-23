@@ -1,5 +1,5 @@
 {
-  "lastChecked": "2026-07-22",
+  "lastChecked": "2026-12-23",
   "sections": [
     {
       "id": "local-git",
@@ -54,6 +54,24 @@
           "text": {
             "en": "Conflict, failed-sync, and multi-step recovery guidance inside the app.",
             "zh-CN": "应用内冲突、同步失败和多步骤恢复指引。"
+          }
+        },
+        {
+          "id": "background-fetch",
+          "complete": false,
+          "milestone": "M1",
+          "text": {
+            "en": "Background remote checks for every repository.",
+            "zh-CN": "后台检查所有仓库的远端更新。"
+          }
+        },
+        {
+          "id": "partial-commits",
+          "complete": false,
+          "milestone": "M4",
+          "text": {
+            "en": "Hunk staging and amending the last commit.",
+            "zh-CN": "按段暂存和修改上次提交。"
           }
         }
       ]
@@ -162,21 +180,47 @@
           }
         },
         {
-          "id": "projects-v2",
-          "complete": false,
-          "milestone": "P2",
+          "id": "actions-cancel",
+          "complete": true,
           "text": {
-            "en": "Projects V2 browsing and common field updates connected to the work-item model.",
-            "zh-CN": "与工作项模型联通的 Projects V2 浏览和常用字段更新。"
+            "en": "Actions run cancellation (native app).",
+            "zh-CN": "取消 Actions 运行(原生端)。"
           }
         },
         {
-          "id": "actions-control",
+          "id": "pull-request-landing",
           "complete": false,
-          "milestone": "P2",
+          "milestone": "M2",
           "text": {
-            "en": "Actions workflow dispatch, run cancellation, and deployment approval controls.",
-            "zh-CN": "Actions workflow dispatch、运行取消和部署审批控制。"
+            "en": "Pull request checkout, review thread resolution, and merging with check results in view.",
+            "zh-CN": "PR 检出到本地、解决审查讨论，以及结合检查结果的合并。"
+          }
+        },
+        {
+          "id": "dependency-batch-merge",
+          "complete": false,
+          "milestone": "M2",
+          "text": {
+            "en": "Batch merging of dependency update pull requests across repositories.",
+            "zh-CN": "跨仓库批量合并依赖更新 PR。"
+          }
+        },
+        {
+          "id": "actions-dispatch",
+          "complete": false,
+          "milestone": "M4",
+          "text": {
+            "en": "Manual Actions workflow dispatch.",
+            "zh-CN": "手动触发 Actions workflow。"
+          }
+        },
+        {
+          "id": "cross-repository-search",
+          "complete": false,
+          "milestone": "M4",
+          "text": {
+            "en": "Issue and pull request search across repositories.",
+            "zh-CN": "跨仓库搜索 Issue 和 Pull Request。"
           }
         }
       ]
@@ -253,12 +297,30 @@
           }
         },
         {
-          "id": "account-activity",
+          "id": "trusted-inbox",
           "complete": false,
-          "milestone": "P1",
+          "milestone": "M1",
           "text": {
-            "en": "In-app account activity timeline with type, repository, and owner-scope filters.",
-            "zh-CN": "支持类型、仓库和所有者范围筛选的应用内账号活动时间线。"
+            "en": "Inbox with scheduled refresh, only currently valid items, and dismiss and snooze.",
+            "zh-CN": "定时刷新、只保留当前有效事项、可忽略和稍后处理的收件箱。"
+          }
+        },
+        {
+          "id": "inbox-in-place",
+          "complete": false,
+          "milestone": "M2",
+          "text": {
+            "en": "Reviewing, merging, and handling failures directly inside the inbox.",
+            "zh-CN": "在收件箱内直接审查、合并和处理失败。"
+          }
+        },
+        {
+          "id": "handoff-return",
+          "complete": false,
+          "milestone": "M2",
+          "text": {
+            "en": "LiliaCode task progress and results returned to the inbox.",
+            "zh-CN": "LiliaCode 任务的进展和结果回到收件箱。"
           }
         }
       ]
@@ -358,6 +420,15 @@
             "en": "Keyboard navigation for repeated GitHub work.",
             "zh-CN": "面向重复 GitHub 操作的键盘导航。"
           }
+        },
+        {
+          "id": "system-notifications",
+          "complete": false,
+          "milestone": "M1",
+          "text": {
+            "en": "System notifications for new items.",
+            "zh-CN": "新事项的系统通知。"
+          }
         }
       ]
     },
@@ -395,10 +466,28 @@
         {
           "id": "signed-installer",
           "complete": false,
-          "milestone": "1.0",
+          "milestone": "M3",
           "text": {
             "en": "Signed installer integration.",
             "zh-CN": "签名安装包集成。"
+          }
+        },
+        {
+          "id": "native-cutover",
+          "complete": false,
+          "milestone": "M3",
+          "text": {
+            "en": "Native app replacing the Tauri interface.",
+            "zh-CN": "原生端取代 Tauri 界面。"
+          }
+        },
+        {
+          "id": "auto-update",
+          "complete": false,
+          "milestone": "M3",
+          "text": {
+            "en": "Automatic application updates.",
+            "zh-CN": "应用自动更新。"
           }
         }
       ]
