@@ -87,6 +87,7 @@ fn detail(app: App, hash: String) -> impl IntoView {
     );
     loaded(data, move |commit: &CommitDetail| {
         let (revert, pick) = (commit.hash.clone(), commit.hash.clone());
+        let (keep, discard) = (commit.hash.clone(), commit.hash.clone());
         let hash = commit.hash.clone();
         kit::fill().children((
             kit::bar().children((
@@ -120,6 +121,20 @@ fn detail(app: App, hash: String) -> impl IntoView {
                             operation_outcome("拣选"),
                         );
                     }),
+                    menu_item("重置到这里,保留改动", false, move || {
+                        app.reset_to(
+                            keep.clone(),
+                            "mixed",
+                            "之后的提交会从当前分支移除,它们的改动留在工作区。",
+                        );
+                    }),
+                    menu_item("重置到这里,丢弃改动", true, move || {
+                        app.reset_to(
+                            discard.clone(),
+                            "hard",
+                            "之后的提交和所有未提交的改动都会丢失。",
+                        );
+                    }),
                 )),
             )),
             kit::scroll((
@@ -132,8 +147,29 @@ fn detail(app: App, hash: String) -> impl IntoView {
                 (!commit.body.trim().is_empty()).then(|| {
                     column().children(nana_ui::runtime::view::text(commit.body.trim().to_owned()))
                 }),
-                super::file_changes(commit.files.iter().map(Into::into).collect()),
+                super::file_changes(commit.files.iter().map(Into::into).collect(), None),
             )),
         ))
     })
+}
+
+impl App {
+    fn reset_to(self, hash: String, mode: &'static str, consequence: &'static str) {
+        self.confirm(
+            "重置当前分支",
+            consequence,
+            "重置",
+            true,
+            move || {
+                let hash = hash.clone();
+                self.operate(
+                    "重置",
+                    move |context, id| {
+                        repos::repo_reset_to_commit(context, id, hash, Some(mode.to_owned()))
+                    },
+                    |_| None,
+                );
+            },
+        );
+    }
 }

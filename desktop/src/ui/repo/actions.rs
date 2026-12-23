@@ -1,16 +1,30 @@
-//! Actions:运行、任务与日志,失败的可以重跑,进行中的可以取消。
+//! Actions:运行、任务与日志、依赖图、产物。失败的可以重跑,进行中的可以取消。
+
+use std::sync::Arc;
 
 use lilia_github_contracts::workspace::{
-    GitHubWorkflowJob, GitHubWorkflowJobLog, GitHubWorkflowRun, GitHubWorkflowRunDetail,
+    GitHubAttachWorkflowArtifactAssetRequest, GitHubRelease, GitHubWorkflowArtifact,
+    GitHubWorkflowArtifactEntry, GitHubWorkflowJob, GitHubWorkflowJobLog, GitHubWorkflowRun,
+    GitHubWorkflowRunDetail, RepoFilePreview,
 };
 use lilia_github_workspace::workspace::github;
 use nana_ui::icons_tabler as icons;
-use nana_ui::runtime::view::{IntoView, Signal, computed, dynamic, each_virtual, resource, signal};
+use nana_ui::runtime::diagram::Emphasis;
+use nana_ui::runtime::diagram::typed::{Direction, StateDiagram, StateNode, StateTransition};
+use nana_ui::runtime::view::{
+    AnyView, Computed, IntoView, Signal, column, computed, dynamic, each, each_virtual, resource,
+    segmented, segmented_option, signal, widget,
+};
+use nana_ui::runtime::{DiagramView, StatusTone};
 
+use super::super::dialogs;
 use super::super::kit::{self, Loaded, Record, Records, loaded};
+use super::super::repositories::{menu_item, more_menu};
+use super::files;
 use super::pulls::conclusion;
-use crate::format::{now_seconds, parse_github_time, relative_github_time};
+use crate::format::{file_size, now_seconds, parse_github_time, relative_github_time};
 use crate::state::App;
+use crate::workflow_graph::{self, Node};
 
 const RERUN_WINDOW_SECONDS: i64 = 30 * 86_400;
 const MAX_ATTEMPTS: u64 = 50;
@@ -87,7 +101,23 @@ fn can_cancel(run: &GitHubWorkflowRun) -> bool {
     matches!(run.status.as_str(), "queued" | "in_progress")
 }
 
+fn has_failed(run: &GitHubWorkflowRun) -> bool {
+    run.status == "completed"
+        && matches!(
+            run.conclusion.as_deref(),
+            Some("failure" | "timed_out" | "startup_failure")
+        )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Jobs,
+    Graph,
+    Artifacts,
+}
+
 fn detail(app: App, full_name: String, run_id: u64) -> impl IntoView {
+    let page = signal(Page::Jobs);
     let job = signal(None::<String>);
     let data = {
         let full_name = full_name.clone();
@@ -107,6 +137,23 @@ fn detail(app: App, full_name: String, run_id: u64) -> impl IntoView {
         let url = run.html_url.clone();
         let (rerun, cancel) = (full_name.clone(), full_name.clone());
         let jobs: Vec<Record> = detail.jobs.iter().map(job_record).collect();
+        let nodes = Arc::new(detail.workflow.as_ref().map_or_else(Vec::new, |workflow| {
+            workflow_graph::graph(&workflow.content, &detail.jobs)
+        }));
+        let (has_graph, has_artifacts) = (!nodes.is_empty(), !detail.artifacts.is_empty());
+        let handoff = has_failed(run).then(|| {
+            let (full_name, detail) = (full_name.clone(), detail.clone());
+            menu_item("交给 LiliaCode 修复", false, move || {
+                app.hand_off_failure(full_name.clone(), detail.clone());
+            })
+        });
+        let detail = Arc::new(detail.clone());
+        let choice = move |value: Page, label: &'static str| {
+            segmented_option(label)
+                .selected(move || page.get() == value)
+                .on_select(move || page.set(value))
+        };
+        let full_name = full_name.clone();
         // 先打开失败的任务,这是来看日志的主要原因。
         let first = detail
             .jobs
@@ -124,8 +171,6 @@ fn detail(app: App, full_name: String, run_id: u64) -> impl IntoView {
                     run.display_title.clone()
                 }),
                 kit::spacer(),
-                kit::action("在 GitHub 查看", icons::EXTERNAL_LINK)
-                    .on_activate(move || app.open_url(url.clone())),
                 can_cancel(run).then(|| {
                     kit::action("取消运行", icons::PLAYER_STOP)
                         .disabled(move || app.busy.with(Option::is_some))
@@ -156,17 +201,40 @@ fn detail(app: App, full_name: String, run_id: u64) -> impl IntoView {
                             );
                         })
                 }),
+                more_menu().children((
+                    handoff,
+                    menu_item("在 GitHub 查看", false, move || {
+                        app.open_url(url.clone())
+                    }),
+                )),
             )),
-            kit::split(
-                260.0,
-                kit::records(Records {
-                    items,
-                    selected: job,
-                    current,
-                    empty: (icons::CLOCK, "任务还没有开始"),
-                }),
-                log_panel(app, full_name.clone(), current),
-            ),
+            (has_graph || has_artifacts).then(|| {
+                kit::bar().children(segmented().children((
+                    choice(Page::Jobs, "任务"),
+                    has_graph.then(|| choice(Page::Graph, "流程图")),
+                    has_artifacts.then(|| choice(Page::Artifacts, "产物")),
+                )))
+            }),
+            dynamic(page, move |page: &Page| -> AnyView {
+                match page {
+                    Page::Graph if has_graph => workflow_diagram(&nodes, &detail.jobs),
+                    Page::Artifacts if has_artifacts => {
+                        artifacts(app, full_name.clone(), run_id, &detail.artifacts).into_any()
+                    }
+                    _ => kit::split(
+                        260.0,
+                        kit::records(Records {
+                            items,
+                            selected: job,
+                            current,
+                            empty: (icons::CLOCK, "任务还没有开始"),
+                        }),
+                        log_panel(app, full_name.clone(), Arc::clone(&detail), current),
+                    )
+                    .into_any(),
+                }
+            })
+            .grow(),
         ))
     })
 }
@@ -191,12 +259,38 @@ fn job_record(job: &GitHubWorkflowJob) -> Record {
 fn log_panel(
     app: App,
     full_name: String,
-    current: nana_ui::runtime::view::Computed<Option<String>>,
+    detail: Arc<GitHubWorkflowRunDetail>,
+    current: Computed<Option<String>>,
 ) -> impl IntoView {
     dynamic(current, move |job: &Option<String>| {
         let Some(job_id) = job.as_deref().and_then(|job| job.parse::<u64>().ok()) else {
             return ().into_any();
         };
+        // 已完成的运行里,单个任务可以重跑,依赖它的任务会一起重跑。
+        let rerun = detail
+            .jobs
+            .iter()
+            .find(|job| job.id == job_id)
+            .filter(|_| detail.run.status == "completed")
+            .map(|job| {
+                let (name, full_name) = (job.name.clone(), full_name.clone());
+                kit::bar().children((
+                    kit::meta(name),
+                    kit::spacer(),
+                    kit::action("重跑这个任务", icons::REFRESH)
+                        .disabled(move || app.busy.with(Option::is_some))
+                        .on_activate(move || {
+                            let full_name = full_name.clone();
+                            app.operate_github(
+                                "重跑",
+                                move |context| {
+                                    github::github_rerun_workflow_job(context, full_name, job_id)
+                                },
+                                |()| {},
+                            );
+                        }),
+                ))
+            });
         let full_name = full_name.clone();
         let data = resource(
             || (),
@@ -208,7 +302,7 @@ fn log_panel(
                 async move { Loaded::new(request.await) }
             },
         );
-        loaded(data, |log: &GitHubWorkflowJobLog| {
+        let log = loaded(data, |log: &GitHubWorkflowJobLog| {
             let lines: Vec<(usize, String)> =
                 log.content.lines().map(clean_line).enumerate().collect();
             if lines.is_empty() {
@@ -228,10 +322,296 @@ fn log_panel(
                 .grow(),
             )
             .into_any()
-        })
-        .into_any()
+        });
+        kit::fill().children((rerun, log)).into_any()
     })
     .grow()
+}
+
+// ---- 流程图 ----
+
+fn workflow_diagram(nodes: &[Node], jobs: &[GitHubWorkflowJob]) -> AnyView {
+    let mut diagram = StateDiagram::new(Direction::LR);
+    let mut emphasis = Emphasis::new();
+    for node in nodes {
+        let results: Vec<_> = jobs
+            .iter()
+            .filter(|job| node.jobs.contains(&job.id))
+            .map(|job| conclusion(&job.status, job.conclusion.as_deref()))
+            .collect();
+        // 多个任务时先说最需要注意的那个。
+        let result = results
+            .iter()
+            .find(|(_, tone, _)| *tone == StatusTone::Danger)
+            .or_else(|| {
+                results
+                    .iter()
+                    .find(|(_, tone, _)| *tone == StatusTone::Info)
+            })
+            .or(results.first());
+        if result.is_some_and(|(_, tone, _)| *tone == StatusTone::Danger) {
+            emphasis = emphasis.node(node.key.clone());
+        }
+        let label = match (result, results.len()) {
+            (Some((label, ..)), 1) => format!("{} · {label}", node.name),
+            (Some((label, ..)), count) => format!("{} · {label} · {count} 个任务", node.name),
+            (None, _) => node.name.clone(),
+        };
+        diagram = diagram.state(StateNode::new(node.key.clone()).label(label));
+    }
+    for node in nodes {
+        for need in &node.needs {
+            if nodes.iter().any(|other| other.key == *need) {
+                diagram = diagram.transition(StateTransition::new(need.clone(), node.key.clone()));
+            }
+        }
+    }
+    match DiagramView::state(diagram) {
+        Ok(view) => kit::scroll(widget(view.emphasis(emphasis).label("流程图"))).into_any(),
+        Err(_) => kit::empty(icons::SITEMAP, "流程太复杂,无法画成图", ""),
+    }
+}
+
+// ---- 产物 ----
+
+fn artifacts(
+    app: App,
+    full_name: String,
+    run_id: u64,
+    artifacts: &[GitHubWorkflowArtifact],
+) -> impl IntoView + use<> {
+    let selected = signal(None::<String>);
+    let records: Vec<Record> = artifacts
+        .iter()
+        .map(|artifact| Record {
+            key: artifact.id.to_string(),
+            title: artifact.name.clone(),
+            detail: file_size(artifact.size_in_bytes),
+            trailing: if artifact.expired { "已过期" } else { "" }.to_owned(),
+            icon: icons::PACKAGE,
+            tone: StatusTone::Neutral,
+        })
+        .collect();
+    let all = artifacts.to_vec();
+    let first = all
+        .iter()
+        .find(|artifact| !artifact.expired)
+        .or(all.first())
+        .map(|artifact| artifact.id.to_string());
+    let items = computed(move || records.clone());
+    let current = computed(move || selected.get().or_else(|| first.clone()));
+    kit::split(
+        260.0,
+        kit::records(Records {
+            items,
+            selected,
+            current,
+            empty: (icons::PACKAGE, "没有产物"),
+        }),
+        dynamic(current, move |id: &Option<String>| {
+            let artifact = all
+                .iter()
+                .find(|artifact| Some(artifact.id.to_string()) == *id);
+            match artifact {
+                None => ().into_any(),
+                Some(artifact) if artifact.expired => {
+                    kit::empty(icons::PACKAGE, "产物已过期,GitHub 不再保留", "")
+                }
+                Some(artifact) => {
+                    artifact_files(app, full_name.clone(), run_id, artifact.clone()).into_any()
+                }
+            }
+        })
+        .grow(),
+    )
+}
+
+fn artifact_files(
+    app: App,
+    full_name: String,
+    run_id: u64,
+    artifact: GitHubWorkflowArtifact,
+) -> impl IntoView {
+    let artifact_id = artifact.id;
+    let data = {
+        let full_name = full_name.clone();
+        resource(
+            || (),
+            move |()| {
+                let full_name = full_name.clone();
+                let request = app.call(move |context| {
+                    github::github_list_workflow_artifact_files(context, full_name, artifact_id)
+                });
+                async move { Loaded::new(request.await) }
+            },
+        )
+    };
+    loaded(data, move |entries: &Vec<GitHubWorkflowArtifactEntry>| {
+        let files: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.kind == "file")
+            .cloned()
+            .collect();
+        if files.is_empty() {
+            return kit::empty(icons::PACKAGE, "产物里没有文件", "");
+        }
+        let files = computed(move || files.clone());
+        let (full_name, artifact) = (full_name.clone(), artifact.clone());
+        kit::scroll(
+            each(
+                files,
+                |file: &GitHubWorkflowArtifactEntry| file.path.clone(),
+                move |file: GitHubWorkflowArtifactEntry| {
+                    let (full_name, artifact) = (full_name.clone(), artifact.clone());
+                    let path = file.path.clone();
+                    kit::record(&Record {
+                        key: file.path,
+                        title: path.clone(),
+                        detail: file_size(file.size),
+                        trailing: String::new(),
+                        icon: icons::FILE,
+                        tone: StatusTone::Neutral,
+                    })
+                    .on_activate(move || {
+                        let (full_name, artifact, path) =
+                            (full_name.clone(), artifact.clone(), path.clone());
+                        app.present(move |app| {
+                            artifact_file(app, full_name.clone(), run_id, &artifact, path.clone())
+                        });
+                    })
+                },
+            )
+            .gap(2),
+        )
+        .into_any()
+    })
+}
+
+fn artifact_file(
+    app: App,
+    full_name: String,
+    run_id: u64,
+    artifact: &GitHubWorkflowArtifact,
+    path: String,
+) -> impl IntoView + use<> {
+    let artifact_id = artifact.id;
+    let data = {
+        let (full_name, path) = (full_name.clone(), path.clone());
+        resource(
+            || (),
+            move |()| {
+                let (full_name, path) = (full_name.clone(), path.clone());
+                let request = app.call(move |context| {
+                    github::github_get_workflow_artifact_file_preview(
+                        context,
+                        full_name,
+                        artifact_id,
+                        path,
+                    )
+                });
+                async move { Loaded::new(request.await) }
+            },
+        )
+    };
+    let attach = GitHubAttachWorkflowArtifactAssetRequest {
+        run_id,
+        artifact_id,
+        artifact_name: Some(artifact.name.clone()),
+        artifact_path: path.clone(),
+        release_id: 0,
+        expected_tag_name: String::new(),
+        label: None,
+    };
+    dialogs::panel(
+        app,
+        path,
+        loaded(data, move |file: &RepoFilePreview| {
+            column()
+                .height(kit::px(420.0))
+                .children(files::content(app, file))
+        }),
+        kit::action("附加到草稿 Release…", icons::TAG)
+            .disabled(move || app.busy.with(Option::is_some))
+            .on_activate(move || app.attach_artifact(full_name.clone(), attach.clone())),
+    )
+}
+
+impl App {
+    /// 选一个草稿 Release,把产物里的文件传成它的附件。
+    fn attach_artifact(self, full_name: String, request: GitHubAttachWorkflowArtifactAssetRequest) {
+        let name = full_name.clone();
+        self.operate_github(
+            "读取 Release",
+            move |context| async move {
+                let releases = github::github_list_releases(context, name, None).await?;
+                let open: Vec<_> = releases
+                    .into_iter()
+                    .filter(|release| release.draft && !release.immutable)
+                    .collect();
+                if open.is_empty() {
+                    return Err("先新建一个草稿 Release,再附加产物".to_owned());
+                }
+                Ok(open)
+            },
+            move |releases: Vec<GitHubRelease>| {
+                self.present(move |app| {
+                    choose_release(app, full_name.clone(), request.clone(), releases.clone())
+                });
+            },
+        );
+    }
+}
+
+fn choose_release(
+    app: App,
+    full_name: String,
+    request: GitHubAttachWorkflowArtifactAssetRequest,
+    releases: Vec<GitHubRelease>,
+) -> impl IntoView {
+    let chosen = signal(
+        releases
+            .first()
+            .map(|release| Arc::<str>::from(release.id.to_string())),
+    );
+    let options = releases
+        .iter()
+        .map(|release| (release.id.to_string(), release.tag_name.clone()))
+        .collect();
+    dialogs::form(
+        app,
+        "附加到草稿 Release",
+        (
+            kit::facts([request.artifact_path.clone()]),
+            dialogs::choice("Release", options, chosen),
+        ),
+        "上传",
+        move || chosen.with(Option::is_some),
+        move || {
+            let id = dialogs::chosen(chosen);
+            let Some(release) = releases
+                .iter()
+                .find(|release| Some(release.id.to_string()) == id)
+            else {
+                return;
+            };
+            let full_name = full_name.clone();
+            let request = GitHubAttachWorkflowArtifactAssetRequest {
+                release_id: release.id,
+                expected_tag_name: release.tag_name.clone(),
+                ..request.clone()
+            };
+            app.operate_github(
+                "上传附件",
+                move |context| {
+                    github::github_attach_workflow_artifact_asset(context, full_name, request)
+                },
+                move |asset| {
+                    app.overlay.set(None);
+                    app.notify(StatusTone::Success, "附件已上传", asset.name);
+                },
+            );
+        },
+    )
 }
 
 /// 去掉每行开头的 UTC 时间戳与终端颜色控制符,它们只会挤占内容。

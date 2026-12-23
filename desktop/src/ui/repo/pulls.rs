@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use lilia_github_contracts::code_review::{
-    GitHubPullRequestCodeReviewDetail, GitHubPullRequestCodeReviewEvent,
-    GitHubSubmitPullRequestCodeReviewRequest,
+    GitHubCreatePullRequestLineCommentRequest, GitHubPullRequestCodeReviewDetail,
+    GitHubPullRequestCodeReviewEvent, GitHubPullRequestDiffSide, GitHubPullRequestReviewThread,
+    GitHubReplyPullRequestReviewThreadRequest, GitHubSubmitPullRequestCodeReviewRequest,
 };
 use lilia_github_contracts::workspace::{
     GitHubMergePullRequestRequest, GitHubPullRequest, GitHubPullRequestCheck,
@@ -16,11 +17,13 @@ use nana_ui::runtime::view::{
     AnyView, IntoView, column, computed, dynamic, each, resource, row, segmented, segmented_option,
     signal, text_area, when,
 };
-use nana_ui::runtime::{DiffHunk, Icon, StatusTone};
+use nana_ui::runtime::{DiffHunk, DiffLine, DiffLineKind, Icon, StatusTone};
 
+use super::super::dialogs;
 use super::super::kit::{self, Loaded, Record, loaded};
 use super::super::repositories::{menu_item, more_menu};
-use super::FileChange;
+use super::conversation::{self, Editable};
+use super::{FileChange, LineAction};
 use crate::format::relative_github_time;
 use crate::state::{App, Overlay};
 
@@ -70,7 +73,8 @@ pub fn view(app: App, full_name: String) -> impl IntoView {
         status: kit::list_status(list),
         retry: Box::new(move || list.refetch()),
         filter: kit::state_filter(state, &[("open", "开放"), ("closed", "已关闭")]).into_any(),
-        create: is_local.then_some(("新建 Pull Request", Overlay::NewPullRequest)),
+        create: is_local
+            .then(|| kit::Create::overlay("新建 Pull Request", Overlay::NewPullRequest)),
         empty: (icons::GIT_PULL_REQUEST, "没有 Pull Request"),
         detail: Box::new(move |key| {
             key.parse().map_or_else(
@@ -168,12 +172,12 @@ fn detail(app: App, full_name: String, number: u64) -> impl IntoView {
             dynamic(page, move |page: &Page| -> AnyView {
                 match page {
                     Page::Discussion => kit::scroll((
-                        super::markdown(
+                        conversation::markdown(
                             app,
                             discussion.pull_request.body.as_deref().unwrap_or_default(),
                         ),
-                        super::timeline(app, &discussion.timeline),
-                        super::reply(app, full_name.clone(), number),
+                        conversation::timeline(app, &full_name, &discussion.timeline),
+                        conversation::reply(app, full_name.clone(), number),
                     ))
                     .into_any(),
                     Page::Checks => checks(app, full_name.clone(), number).into_any(),
@@ -196,6 +200,16 @@ fn actions(app: App, full_name: String, pull: &GitHubPullRequest) -> impl IntoVi
         (.., Some("blocked")) => Some("还不满足分支保护要求"),
         _ => None,
     };
+    let editable = Editable {
+        is_pull: true,
+        number,
+        title: pull.title.clone(),
+        body: pull.body.clone().unwrap_or_default(),
+        labels: pull.labels.clone(),
+        assignees: pull.assignees.clone(),
+    };
+    let (edit_name, handoff_name, handoff_pull) =
+        (full_name.clone(), full_name.clone(), pull.clone());
     let merge = move |method: &'static str| {
         let full_name = full_name.clone();
         move || {
@@ -245,6 +259,17 @@ fn actions(app: App, full_name: String, pull: &GitHubPullRequest) -> impl IntoVi
                     menu_item("创建合并提交", false, merge("merge")),
                     menu_item("变基合并", false, merge("rebase")),
                 )
+            }),
+            menu_item("编辑…", false, move || {
+                let (full_name, editable) = (edit_name.clone(), editable.clone());
+                app.present(move |app| {
+                    conversation::edit(app, full_name.clone(), editable.clone())
+                });
+            }),
+            open.then(|| {
+                menu_item("把审查意见交给 LiliaCode", false, move || {
+                    app.hand_off_review(handoff_name.clone(), handoff_pull.clone());
+                })
             }),
             menu_item("在 GitHub 查看", false, move || {
                 app.open_url(url.clone())
@@ -381,25 +406,14 @@ fn files(app: App, full_name: String, number: u64) -> impl IntoView {
             .threads
             .iter()
             .filter(|thread| !thread.is_resolved)
-            .map(|thread| {
-                let place = thread.line.or(thread.original_line).map_or_else(
-                    || thread.path.clone(),
-                    |line| format!("{}:{line}", thread.path),
-                );
-                let mut content = vec![kit::facts([place]).into_any()];
-                for comment in &thread.comments {
-                    content.push(
-                        kit::facts([
-                            comment.author.clone(),
-                            relative_github_time(&comment.created_at),
-                        ])
-                        .into_any(),
-                    );
-                    content.push(super::markdown(app, &comment.body));
-                }
-                column().gap(6).children(content).into_any()
-            })
+            .map(|thread| review_thread(app, full_name.clone(), thread))
             .collect();
+        let on_line: LineAction = {
+            let (full_name, head) = (full_name.clone(), review.head_sha.clone());
+            Arc::new(move |path, line| {
+                app.comment_line(full_name.clone(), number, head.clone(), path, line);
+            })
+        };
         let has_threads = !threads.is_empty();
         kit::scroll((
             submit_review(app, full_name.clone(), number),
@@ -408,9 +422,124 @@ fn files(app: App, full_name: String, number: u64) -> impl IntoView {
                     .gap(12)
                     .children((kit::heading("未解决的讨论"), threads))
             }),
-            super::file_changes(changes),
+            super::file_changes(changes, Some(on_line)),
         ))
     })
+}
+
+fn review_thread(app: App, full_name: String, thread: &GitHubPullRequestReviewThread) -> AnyView {
+    let place = thread.line.or(thread.original_line).map_or_else(
+        || thread.path.clone(),
+        |line| format!("{}:{line}", thread.path),
+    );
+    let comments: Vec<_> = thread
+        .comments
+        .iter()
+        .map(|comment| {
+            conversation::comment(
+                app,
+                [
+                    comment.author.clone(),
+                    relative_github_time(&comment.created_at),
+                ],
+                &comment.body,
+                (),
+            )
+        })
+        .collect();
+    let thread_id = thread.id.clone();
+    column()
+        .gap(6)
+        .children((
+            kit::line().children((
+                kit::facts([place]),
+                kit::spacer(),
+                kit::action("回复", icons::CORNER_DOWN_RIGHT).on_activate(move || {
+                    app.reply_thread(full_name.clone(), thread_id.clone());
+                }),
+            )),
+            comments,
+        ))
+        .into_any()
+}
+
+impl App {
+    fn reply_thread(self, full_name: String, thread_id: String) {
+        self.present(move |app| {
+            let (full_name, thread_id) = (full_name.clone(), thread_id.clone());
+            dialogs::editor(app, "回复讨论", String::new(), "发送", move |body| {
+                let full_name = full_name.clone();
+                let request = GitHubReplyPullRequestReviewThreadRequest {
+                    thread_id: thread_id.clone(),
+                    body,
+                };
+                app.operate_github(
+                    "回复",
+                    move |context| {
+                        code_review::github_reply_pull_request_review_thread(
+                            context, full_name, request,
+                        )
+                    },
+                    move |_| app.overlay.set(None),
+                );
+            })
+        });
+    }
+
+    fn comment_line(
+        self,
+        full_name: String,
+        number: u64,
+        commit_id: String,
+        path: &str,
+        line: &DiffLine,
+    ) {
+        // 删除的行只存在于旧版本,其余的按新版本定位。
+        let (side, line) = if line.kind == DiffLineKind::Removed {
+            (GitHubPullRequestDiffSide::Left, line.old_number)
+        } else {
+            (GitHubPullRequestDiffSide::Right, line.new_number)
+        };
+        let Some(line) = line.map(u64::from) else {
+            return;
+        };
+        let path = path.to_owned();
+        self.present(move |app| {
+            let (full_name, commit_id, path) = (full_name.clone(), commit_id.clone(), path.clone());
+            let body = signal(String::new());
+            dialogs::form(
+                app,
+                "评论这一行",
+                (
+                    kit::facts([format!("{path}:{line}")]),
+                    dialogs::paragraphs("内容", body),
+                ),
+                "发送",
+                move || dialogs::filled(body),
+                move || {
+                    let full_name = full_name.clone();
+                    let request = GitHubCreatePullRequestLineCommentRequest {
+                        body: dialogs::taken(body),
+                        commit_id: commit_id.clone(),
+                        path: path.clone(),
+                        line,
+                        side,
+                        start_line: None,
+                        start_side: None,
+                    };
+                    app.operate_github(
+                        "评论",
+                        move |context| {
+                            code_review::github_create_pull_request_line_comment(
+                                context, full_name, number, request,
+                            )
+                        },
+                        move |_| app.overlay.set(None),
+                    );
+                },
+            )
+        });
+    }
 }
 
 fn submit_review(app: App, full_name: String, number: u64) -> impl IntoView {

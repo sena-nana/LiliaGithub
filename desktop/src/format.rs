@@ -46,6 +46,18 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
+/// Unix 秒写成 GitHub 使用的 UTC 时间。
+pub fn github_time(timestamp: i64) -> String {
+    let (year, month, day) = civil_from_days(timestamp.div_euclid(86_400));
+    let seconds = timestamp.rem_euclid(86_400);
+    format!(
+        "{year}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        seconds / 3_600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
 pub fn relative_time(timestamp: i64) -> String {
     relative_time_at(timestamp, now_seconds())
 }
@@ -66,6 +78,16 @@ fn relative_time_at(timestamp: i64, now: i64) -> String {
 
 pub fn relative_github_time(value: &str) -> String {
     parse_github_time(value).map_or_else(String::new, relative_time)
+}
+
+/// 毫秒时长。
+pub fn duration(millis: i64) -> String {
+    let seconds = millis.max(0) / 1_000;
+    match seconds {
+        0..60 => format!("{seconds} 秒"),
+        60..3_600 => format!("{} 分 {} 秒", seconds / 60, seconds % 60),
+        _ => format!("{} 小时 {} 分", seconds / 3_600, seconds / 60 % 60),
+    }
 }
 
 pub fn file_size(bytes: u64) -> String {
@@ -92,6 +114,7 @@ mod tests {
         let leap = parse_github_time("2024-02-29T12:30:00Z").unwrap();
         assert_eq!(leap, 1_709_209_800);
         assert_eq!(civil_from_days(leap.div_euclid(86_400)), (2024, 2, 29));
+        assert_eq!(github_time(leap), "2024-02-29T12:30:00Z");
         assert_eq!(parse_github_time("昨天"), None);
     }
 

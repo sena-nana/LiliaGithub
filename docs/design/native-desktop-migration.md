@@ -6,7 +6,7 @@
 
 - 后端 Rust crate 质量好、测试充分(单元测试 300 多项),只有 IPC 层绑定 Tauri。它应当保留,界面直接调用它。
 - 前端是主要负担:状态判断、恢复逻辑和一整套模拟数据写在 WebView 里,与后端重复。
-- 原生端 `desktop/` 已经用 NanaUI 重写界面,覆盖日常主路径,但还没有覆盖旧界面的全部功能(见下方对照表)。补齐切换条件之前,旧应用保留可用。
+- 原生端 `desktop/` 已经用 NanaUI 重写界面,除有意不迁移的仓库管理外,覆盖旧界面的全部功能(见下方对照表)。满足切换条件之前,旧应用保留可用。
 
 ## 架构
 
@@ -33,6 +33,9 @@ desktop/                                  NanaUI 原生端
     state.rs       应用状态与后台任务
     attention.rs   收件箱的归类与排序(纯函数)
     sync.rs        同步按钮的下一步(纯函数)
+    handoff.rs     交给 LiliaCode 的任务内容(纯函数)与投递
+    workflow_graph.rs  工作流的任务依赖(纯函数)
+    tray.rs        托盘菜单
     program.rs     窗口、快捷键、命令面板
     ui/            页面
 ```
@@ -70,7 +73,8 @@ desktop/                                  NanaUI 原生端
 | 手动触发 workflow、部署审批 | 未做 |
 | 账号活动时间线 | 未做 |
 | Projects V2 浏览 | 未做 |
-| 签名安装包与自动更新 | 未做 |
+| 安装包 | 已加入 Release 流程,配置证书后自动签名 |
+| 自动更新 | 未做 |
 
 ## 新的界面
 
@@ -92,40 +96,49 @@ desktop/                                  NanaUI 原生端
 | 暂存、提交、丢弃、储藏、差异 | ✓ | ✓ |
 | 历史、拣选、还原提交 | ✓ | ✓ |
 | 分支新建、切换、合并、删除 | ✓ | ✓ |
-| 分支重命名、变基、重置、改上游 | ✓ | — |
+| 分支重命名、变基、重置、改上游 | ✓ | ✓ |
 | 冲突处理与继续 | ✓ | ✓ |
 | 文件浏览 | ✓ | ✓ |
 | 运行项目与输出 | ✓ | ✓ |
-| 运行历史、托盘菜单 | ✓ | — |
+| 运行历史、托盘菜单 | ✓ | ✓ |
 | 设备码登录 | ✓ | ✓ |
 | 浏览与克隆 GitHub 仓库 | ✓ | ✓ |
-| 新建 GitHub 仓库 | ✓ | — |
+| 新建 GitHub 仓库 | ✓ | ✓ |
 | Issue、PR 的浏览、新建、回复、关闭 | ✓ | ✓ |
 | PR 检查、差异、提交审查、合并 | ✓ | ✓ |
-| 逐行评论、回复审查讨论、编辑评论 | ✓ | — |
-| GitHub Discussions | ✓ | — |
+| 逐行评论、回复审查讨论、编辑评论 | ✓ | ✓ |
+| GitHub Discussions | ✓ | ✓ |
 | Actions 日志、重跑、取消 | ✓ | ✓ |
-| Actions 产物预览、流程图 | ✓ | — |
+| Actions 产物预览、流程图 | ✓ | ✓ |
 | Release 浏览、新建、删除 | ✓ | ✓ |
-| Release 编辑、附件上传 | ✓ | — |
-| 分组的新建与管理 | ✓ | 只读显示 |
-| 关注仓库、LiliaCode 任务交接 | ✓ | — |
+| Release 编辑、附件上传 | ✓ | ✓ |
+| 分组的新建与管理 | ✓ | ✓ |
+| 关注仓库、LiliaCode 任务交接 | ✓ | ✓ |
 | 仓库管理(设置、规则、权限) | ✓ | 不迁移 |
 
 ## 切换条件
 
-删除旧界面之前需要满足:
+功能对照已经补齐。删除旧界面之前还需要满足:
 
-1. 补齐审查讨论回复与逐行评论、Discussions、新建仓库、Release 编辑、分组管理、LiliaCode 交接。
-2. 在 Windows 真机上用真实 GitHub 账号走完登录、同步、合并。
-3. 原生端有安装包,并进入 Release 流程。
+1. 在 Windows 真机上用真实 GitHub 账号走完登录、同步、合并,并确认托盘与安装包可用。
+2. Release 流程实际产出过一次原生端安装包。
+3. 原生端支持单实例。关闭窗口后应用留在托盘,再次启动会打开第二个进程,两者会互相覆盖设置;NanaUI 目前没有这项能力,应先在 NanaUI 实现。
 
 ## 验证方式
 
 ```bash
 cd desktop
 cargo test                     # 真实 Git 仓库 + 无窗口界面
-tests/github/run.sh            # 本地假 GitHub:登录、Issue、PR、Actions、Release
+tests/github/run.sh            # 本地假 GitHub:登录、Issue、PR、Discussions、Actions、Release、新建仓库
 ```
+
+打包:
+
+```bash
+cargo build --profile dist
+nana-packager package --config nana-package.toml --exe target/dist/lilia-github --out target/package
+```
+
+`nana-packager` 来自 NanaUI 仓库,版本须与 `desktop/Cargo.toml` 的 rev 相同。升级应用版本时同时修改 `Cargo.toml` 与 `nana-package.toml`。
 
 `tests/github/run.sh` 只在 Linux 上运行,凭据写入临时密钥环。

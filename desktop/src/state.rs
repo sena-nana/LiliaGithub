@@ -14,7 +14,7 @@ use lilia_github_contracts::workspace::*;
 use lilia_github_workspace::runtime::WorkspaceContext;
 use lilia_github_workspace::workspace as backend;
 use nana_ui::core::{FileDialogKind, FileDialogRequest, FileDialogResult};
-use nana_ui::runtime::view::{Signal, signal, spawn_local};
+use nana_ui::runtime::view::{AnyView, IntoView, Signal, signal, spawn_local};
 use nana_ui::theme::ThemeAppearance;
 use nana_ui::{WindowHandle, runtime::StatusTone};
 use serde_json::json;
@@ -49,6 +49,7 @@ pub enum Tab {
     Files,
     Issues,
     PullRequests,
+    Discussions,
     Actions,
     Releases,
     Run,
@@ -62,7 +63,21 @@ impl Tab {
         Tab::Files,
         Tab::Run,
     ];
-    pub const GITHUB: [Tab; 4] = [Tab::Issues, Tab::PullRequests, Tab::Actions, Tab::Releases];
+    pub const GITHUB: [Tab; 5] = [
+        Tab::Issues,
+        Tab::PullRequests,
+        Tab::Discussions,
+        Tab::Actions,
+        Tab::Releases,
+    ];
+
+    /// 没有克隆到本地的仓库也能浏览文件。
+    pub fn of(key: &RepoKey) -> Vec<Self> {
+        match key {
+            RepoKey::Local(_) => Self::LOCAL.into_iter().chain(Self::GITHUB).collect(),
+            RepoKey::Remote(_) => [Self::Files].into_iter().chain(Self::GITHUB).collect(),
+        }
+    }
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -72,6 +87,7 @@ impl Tab {
             Tab::Files => "文件",
             Tab::Issues => "Issues",
             Tab::PullRequests => "Pull Requests",
+            Tab::Discussions => "Discussions",
             Tab::Actions => "Actions",
             Tab::Releases => "Releases",
             Tab::Run => "运行",
@@ -79,7 +95,7 @@ impl Tab {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub enum Overlay {
     NewWorkspace,
     AddRepository,
@@ -88,6 +104,20 @@ pub enum Overlay {
     NewRelease,
     NewBranch,
     SignIn,
+    Sheet(Sheet),
+}
+
+/// 由页面自己提供内容的表单,例如重命名某个分支。
+#[derive(Clone)]
+pub struct Sheet {
+    id: u64,
+    pub view: Arc<dyn Fn(App) -> AnyView + Send + Sync>,
+}
+
+impl PartialEq for Sheet {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -151,6 +181,11 @@ pub struct App {
     pub appearance: Signal<ThemeAppearance>,
     /// 每次加一,GitHub 列表据此重新读取。
     pub refresh_tick: Signal<u64>,
+
+    pub in_tray: Signal<bool>,
+    pub quitting: Signal<bool>,
+    /// 托盘菜单里各项目条目对应的后端操作。
+    pub tray_projects: Signal<Vec<String>>,
 }
 
 fn executor() -> &'static tokio::runtime::Runtime {
@@ -213,6 +248,9 @@ impl App {
             commit_message: signal(String::new()),
             tasks: signal(Vec::new()),
             launch_status: signal(HashMap::new()),
+            in_tray: signal(false),
+            quitting: signal(false),
+            tray_projects: signal(Vec::new()),
             notices: signal(Vec::new()),
             confirmation: signal(None),
             confirming: signal(false),
@@ -224,6 +262,10 @@ impl App {
         app.appearance.set(app.stored_appearance());
         spawn_local(app.receive(receiver));
         app
+    }
+
+    pub fn window(self) -> Option<WindowHandle> {
+        self.window.get_untracked()
     }
 
     pub fn attach_window(self, window: WindowHandle) {
@@ -346,6 +388,13 @@ impl App {
             action: Arc::new(action),
         }));
         self.confirming.set(true);
+    }
+
+    pub fn present<V: IntoView>(self, view: impl Fn(App) -> V + Send + Sync + 'static) {
+        self.overlay.set(Some(Overlay::Sheet(Sheet {
+            id: self.next_id(),
+            view: Arc::new(move |app| view(app).into_any()),
+        })));
     }
 
     // ---- 文件对话框 ----
@@ -510,6 +559,16 @@ impl App {
         });
     }
 
+    /// 当前登录的 GitHub 账号名。
+    pub fn login(self) -> Option<String> {
+        self.settings.with_untracked(|settings| {
+            settings
+                .github_binding
+                .as_ref()
+                .map(|binding| binding.login.clone())
+        })
+    }
+
     // ---- 收件箱 ----
 
     pub fn load_inbox(self, force: bool) {
@@ -659,6 +718,13 @@ impl App {
 
     pub fn repo_key(self) -> Option<RepoKey> {
         self.route.with(|route| match route {
+            Route::Repo(key) => Some(key.clone()),
+            _ => None,
+        })
+    }
+
+    pub fn repo_key_untracked(self) -> Option<RepoKey> {
+        self.route.with_untracked(|route| match route {
             Route::Repo(key) => Some(key.clone()),
             _ => None,
         })

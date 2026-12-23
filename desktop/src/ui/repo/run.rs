@@ -1,19 +1,22 @@
-//! 运行:项目的启动命令与输出。
+//! 运行:项目的启动命令、输出与历史。
 
 use std::time::Duration;
 
 use lilia_github_contracts::workspace::{
-    ProjectLaunchCandidate, ProjectLaunchConfig, ProjectLaunchLog, ProjectLaunchState,
+    ProjectLaunchCandidate, ProjectLaunchConfig, ProjectLaunchHistoryEntry, ProjectLaunchLog,
+    ProjectLaunchState,
 };
 use lilia_github_workspace::workspace::launch;
 use nana_ui::icons_tabler as icons;
 use nana_ui::runtime::StatusTone;
 use nana_ui::runtime::view::{
-    IntoView, Signal, computed, dynamic, each_virtual, resource, signal, spawn_local, text_input,
-    when, widget,
+    IntoView, Signal, column, computed, dynamic, each_virtual, icon_button, resource, signal,
+    spawn_local, text_input, when, widget,
 };
 
-use super::super::kit::{self, Loaded, loaded};
+use super::super::dialogs;
+use super::super::kit::{self, Loaded, Record, loaded};
+use crate::format::{duration, relative_time};
 use crate::state::App;
 
 const LOG_LIMIT: usize = 4_000;
@@ -91,7 +94,7 @@ fn controls(
     command: Signal<String>,
     directory: Signal<String>,
 ) -> impl IntoView {
-    let status_id = id.clone();
+    let (status_id, history_id) = (id.clone(), id.clone());
     let running = computed({
         let id = id.clone();
         move || state_of(app, &id) == ProjectLaunchState::Running
@@ -140,6 +143,17 @@ fn controls(
                 .tone(move || status.get().1)
             },
         ),
+        icon_button(icons::HISTORY, "运行历史").on_activate(move || {
+            let id = history_id.clone();
+            app.present(move |app| {
+                dialogs::panel(
+                    app,
+                    "运行历史",
+                    history(app, id.clone(), command, directory),
+                    (),
+                )
+            });
+        }),
         dynamic(running, move |running: &bool| {
             let id = id.clone();
             if *running {
@@ -163,6 +177,94 @@ fn controls(
             }
         }),
     ))
+}
+
+/// 过去的运行。选中一条会把它的命令填回输入框。
+fn history(
+    app: App,
+    id: String,
+    command: Signal<String>,
+    directory: Signal<String>,
+) -> impl IntoView {
+    let data = resource(
+        || (),
+        move |()| {
+            let id = id.clone();
+            async move {
+                Loaded::new(
+                    app.call_sync(move |context| launch::repo_list_launch_history(context, id))
+                        .await,
+                )
+            }
+        },
+    );
+    column().height(kit::px(360.0)).children(loaded(
+        data,
+        move |entries: &Vec<ProjectLaunchHistoryEntry>| {
+            if entries.is_empty() {
+                return kit::empty(icons::HISTORY, "还没有运行过", "");
+            }
+            let rows: Vec<_> = entries
+                .iter()
+                .cloned()
+                .map(|entry| {
+                    kit::record(&history_record(&entry)).on_activate(move || {
+                        if state_of(app, &entry.repo_id) != ProjectLaunchState::Running {
+                            command.set(entry.command.clone());
+                            directory.set(entry.cwd.clone().unwrap_or_default());
+                        }
+                        app.overlay.set(None);
+                    })
+                })
+                .collect();
+            kit::scroll(column().gap(2).children(rows)).into_any()
+        },
+    ))
+}
+
+fn history_record(entry: &ProjectLaunchHistoryEntry) -> Record {
+    let (result, icon, tone) = match (entry.state, entry.exit_code) {
+        (ProjectLaunchState::Running, _) => {
+            ("运行中".to_owned(), icons::LOADER_2, StatusTone::Info)
+        }
+        (ProjectLaunchState::Error, _) => (
+            entry.error.clone().unwrap_or_else(|| "无法启动".to_owned()),
+            icons::CIRCLE_X,
+            StatusTone::Danger,
+        ),
+        (_, Some(code)) if code != 0 => (
+            format!("异常退出({code})"),
+            icons::CIRCLE_X,
+            StatusTone::Danger,
+        ),
+        _ => (
+            "已结束".to_owned(),
+            icons::CIRCLE_CHECK,
+            StatusTone::Neutral,
+        ),
+    };
+    let elapsed = entry
+        .finished_at
+        .map(|finished| duration(finished - entry.started_at));
+    let detail: Vec<_> = [
+        Some(result),
+        elapsed,
+        entry.cwd.clone(),
+        entry.last_output.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|part| !part.trim().is_empty())
+    .collect();
+    Record {
+        key: entry.id.clone(),
+        title: entry.command.clone(),
+        detail: detail.join(" · "),
+        // 运行历史以毫秒记录。
+        trailing: relative_time(entry.started_at / 1_000),
+        icon,
+        tone,
+    }
 }
 
 fn suggestions(
@@ -312,17 +414,11 @@ impl App {
         });
     }
 
-    fn finish_launch(
-        self,
-        failure: &str,
-        result: Result<lilia_github_contracts::workspace::ProjectLaunchStatus, String>,
-    ) {
+    /// 状态只听事件:很快结束的命令,退出事件会先于这里的「运行中」到达。
+    fn finish_launch<T>(self, failure: &str, result: Result<T, String>) {
         self.busy.set(None);
-        match result {
-            Ok(status) => self.launch_status.update(|all| {
-                all.insert(status.repo_id.clone(), status);
-            }),
-            Err(message) => self.notify(StatusTone::Danger, failure, message),
+        if let Err(message) = result {
+            self.notify(StatusTone::Danger, failure, message);
         }
     }
 }

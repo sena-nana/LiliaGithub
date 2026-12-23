@@ -5,22 +5,25 @@ use std::time::{Duration, Instant};
 
 use lilia_github_contracts::workspace::{
     GitHubBindingState, GitHubCreateIssueRequest, GitHubCreatePullRequestRequest,
-    GitHubCreateReleaseRequest, GitHubDeviceFlowPollStatus, GitHubDeviceFlowStart,
-    WorkspaceCloneRepoRequest, WorkspaceCloneTarget, WorkspaceCreateLocalRepoRequest,
-    WorkspaceRepoPlacement,
+    GitHubCreateReleaseRequest, GitHubCreateRepoRequest, GitHubDeviceFlowPollStatus,
+    GitHubDeviceFlowStart, GitHubOwnerKind, GitHubRepoOwner, WorkspaceCloneRepoRequest,
+    WorkspaceCloneTarget, WorkspaceCreateLocalRepoRequest, WorkspaceRepoPlacement,
 };
 use lilia_github_workspace::workspace as backend;
 use nana_ui::core::TypeRole;
 use nana_ui::icons_tabler as icons;
 use nana_ui::runtime::view::{
-    AnyView, IntoView, Signal, checkbox, column, computed, dynamic, row, segmented,
-    segmented_option, signal, spawn_local, spinner, text_area, text_input, watch_effect, when,
-    widget,
+    AnyView, IntoView, Signal, checkbox, column, computed, dynamic, resource, row, segmented,
+    segmented_option, select, signal, spawn_local, spinner, text_area, text_input, watch_effect,
+    when, widget,
 };
-use nana_ui::runtime::{ConfirmDialog, ConfirmIntent, Dialog, FormField, StatusTone, Text};
+use nana_ui::runtime::{
+    ConfirmDialog, ConfirmIntent, Dialog, FormField, SelectOption, StatusTone, Text,
+};
 
-use super::kit;
-use crate::state::{App, Confirmation, Outcome, Overlay, Tab};
+use super::kit::{self, Loaded, loaded};
+use super::repo::conversation::{Names, names, names_field};
+use crate::state::{App, Confirmation, Overlay, Tab};
 
 pub fn view(app: App) -> impl IntoView {
     // 关闭后留在树里放完退场,下一次打开时才换成新的一份。
@@ -42,6 +45,7 @@ pub fn view(app: App) -> impl IntoView {
                 Some(Overlay::NewPullRequest) => new_pull_request(app).into_any(),
                 Some(Overlay::NewRelease) => new_release(app).into_any(),
                 Some(Overlay::NewBranch) => new_branch(app).into_any(),
+                Some(Overlay::Sheet(sheet)) => (sheet.view)(app),
             },
         ),
         dynamic(
@@ -107,7 +111,7 @@ fn confirm(app: App, confirmation: Confirmation) -> impl IntoView {
 }
 
 /// 标题、正文、取消与一个主按钮。
-fn form(
+pub fn form(
     app: App,
     title: &'static str,
     body: impl IntoView,
@@ -129,11 +133,45 @@ fn form(
         )
 }
 
-fn field(label: &'static str, control: impl IntoView) -> impl IntoView {
+/// 只用来查看的浮层,底部放可选的操作。
+pub fn panel(
+    app: App,
+    title: impl Into<Arc<str>>,
+    body: impl IntoView,
+    actions: impl IntoView,
+) -> impl IntoView {
+    widget(Dialog::new(title))
+        .model(overlay_opened(app))
+        .body(column().gap(12).children(body))
+        .footer(kit::line().children((
+            kit::spacer(),
+            actions,
+            kit::action("关闭", icons::X).on_activate(move || app.overlay.set(None)),
+        )))
+}
+
+/// 并排的两个字段,各占一半宽度。
+fn pair(first: impl IntoView, second: impl IntoView) -> impl IntoView {
+    let half = |view: AnyView| {
+        column()
+            .width(kit::px(0.0))
+            .flex_grow(Some(1.0))
+            .children(view)
+    };
+    kit::line()
+        .gap(12)
+        .children((half(first.into_any()), half(second.into_any())))
+}
+
+pub fn field(label: &'static str, control: impl IntoView) -> impl IntoView {
     widget(FormField::new(label)).control(control)
 }
 
-fn line(label: &'static str, value: Signal<String>, placeholder: &'static str) -> impl IntoView {
+pub fn line(
+    label: &'static str,
+    value: Signal<String>,
+    placeholder: &'static str,
+) -> impl IntoView {
     field(
         label,
         text_input()
@@ -143,7 +181,7 @@ fn line(label: &'static str, value: Signal<String>, placeholder: &'static str) -
     )
 }
 
-fn paragraphs(label: &'static str, value: Signal<String>) -> impl IntoView {
+pub fn paragraphs(label: &'static str, value: Signal<String>) -> impl IntoView {
     field(
         label,
         text_area()
@@ -153,16 +191,84 @@ fn paragraphs(label: &'static str, value: Signal<String>) -> impl IntoView {
     )
 }
 
-fn filled(value: Signal<String>) -> bool {
+pub fn filled(value: Signal<String>) -> bool {
     value.with(|value| !value.trim().is_empty())
 }
 
-fn taken(value: Signal<String>) -> String {
+pub fn taken(value: Signal<String>) -> String {
     value.with_untracked(|value| value.trim().to_owned())
 }
 
-fn optional(value: Signal<String>) -> Option<String> {
+pub fn optional(value: Signal<String>) -> Option<String> {
     Some(taken(value)).filter(|value| !value.is_empty())
+}
+
+/// 从固定选项里选一个。选项是「值、显示文字」。
+pub fn choice(
+    label: &'static str,
+    options: Vec<(String, String)>,
+    value: Signal<Option<Arc<str>>>,
+) -> impl IntoView {
+    let options: Vec<_> = options
+        .into_iter()
+        .map(|(value, label)| SelectOption::new(value, label))
+        .collect();
+    field(
+        label,
+        select()
+            .label(Some(Arc::from(label)))
+            .options(options)
+            .model(value),
+    )
+}
+
+pub fn chosen(value: Signal<Option<Arc<str>>>) -> Option<String> {
+    value
+        .get_untracked()
+        .map(|value| value.to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// 只有一个输入框的表单,确认后关闭并执行。
+pub fn prompt(
+    app: App,
+    title: &'static str,
+    label: &'static str,
+    initial: String,
+    submit: &'static str,
+    action: impl Fn(String) + Send + 'static,
+) -> impl IntoView {
+    let value = signal(initial.clone());
+    form(
+        app,
+        title,
+        line(label, value, ""),
+        submit,
+        move || filled(value) && value.with(|value| value.trim() != initial),
+        move || {
+            app.overlay.set(None);
+            action(taken(value));
+        },
+    )
+}
+
+/// 编辑一段 Markdown。提交成功后由 `action` 关闭,失败时内容保留。
+pub fn editor(
+    app: App,
+    title: &'static str,
+    initial: String,
+    submit: &'static str,
+    action: impl Fn(String) + Send + 'static,
+) -> impl IntoView {
+    let value = signal(initial);
+    form(
+        app,
+        title,
+        paragraphs("内容", value),
+        submit,
+        move || filled(value),
+        move || action(taken(value)),
+    )
 }
 
 // ---- 工作区与仓库 ----
@@ -204,6 +310,161 @@ enum Source {
     Clone,
     Existing,
     Empty,
+    GitHub,
+}
+
+/// 只有新建到 GitHub 时才需要的选项。
+#[derive(Clone, Copy)]
+struct RemoteDraft {
+    owners: Signal<Vec<GitHubRepoOwner>>,
+    owner: Signal<Option<Arc<str>>>,
+    description: Signal<String>,
+    private: Signal<bool>,
+    ignore: Signal<String>,
+    license: Signal<Option<Arc<str>>>,
+    template: Signal<Option<Arc<str>>>,
+}
+
+impl RemoteDraft {
+    fn new() -> Self {
+        Self {
+            owners: signal(Vec::new()),
+            owner: signal(None),
+            description: signal(String::new()),
+            private: signal(true),
+            ignore: signal(String::new()),
+            license: signal(Some(Arc::from(""))),
+            template: signal(Some(Arc::from(""))),
+        }
+    }
+
+    fn request(self, name: String, readme: bool) -> Option<GitHubCreateRepoRequest> {
+        let login = chosen(self.owner)?;
+        let owner = self
+            .owners
+            .get_untracked()
+            .into_iter()
+            .find(|owner| owner.login == login)?;
+        let template = chosen(self.template);
+        let blank = template.is_none();
+        Some(GitHubCreateRepoRequest {
+            owner: owner.login,
+            owner_kind: match owner.kind {
+                GitHubOwnerKind::Organization => "organization",
+                GitHubOwnerKind::User => "user",
+            }
+            .to_owned(),
+            name,
+            description: optional(self.description),
+            private: self.private.get_untracked(),
+            // 从模板创建时,文件由模板提供。
+            auto_init: blank && readme,
+            gitignore_template: optional(self.ignore).filter(|_| blank),
+            license_template: chosen(self.license).filter(|_| blank),
+            has_issues: true,
+            has_wiki: false,
+            template_full_name: template,
+            include_all_branches: false,
+        })
+    }
+}
+
+struct RemoteOptions {
+    licenses: Vec<(String, String)>,
+    templates: Vec<(String, String)>,
+}
+
+fn remote_repository(
+    app: App,
+    name: Signal<String>,
+    readme: Signal<bool>,
+    draft: RemoteDraft,
+) -> impl IntoView {
+    if !app.signed_in.get_untracked() {
+        return kit::line()
+            .children((
+                kit::paragraph("登录后才能在 GitHub 新建仓库"),
+                kit::spacer(),
+                kit::action("登录 GitHub", icons::LOGIN)
+                    .on_activate(move || app.overlay.set(Some(Overlay::SignIn))),
+            ))
+            .into_any();
+    }
+    let data = resource(
+        || (),
+        move |()| {
+            let request = app.call(|context| async move {
+                let owners = backend::github::github_list_repo_owners(context.clone()).await?;
+                let licenses = backend::github::github_list_repo_licenses(context.clone()).await?;
+                let templates = backend::github::github_list_repo_templates(context).await?;
+                Ok((owners, licenses, templates))
+            });
+            async move {
+                Loaded::new(request.await.map(|(owners, licenses, templates)| {
+                    if draft.owner.with_untracked(Option::is_none) {
+                        draft
+                            .owner
+                            .set(owners.first().map(|owner| Arc::from(owner.login.as_str())));
+                    }
+                    draft.owners.set(owners);
+                    RemoteOptions {
+                        licenses: std::iter::once((String::new(), "不添加".to_owned()))
+                            .chain(
+                                licenses
+                                    .into_iter()
+                                    .map(|license| (license.key, license.name)),
+                            )
+                            .collect(),
+                        templates: templates
+                            .into_iter()
+                            .map(|template| (template.full_name.clone(), template.full_name))
+                            .collect(),
+                    }
+                }))
+            }
+        },
+    );
+    loaded(data, move |options: &RemoteOptions| {
+        let owners = draft.owners.with_untracked(|owners| {
+            owners
+                .iter()
+                .map(|owner| (owner.login.clone(), owner.login.clone()))
+                .collect()
+        });
+        let templates = (!options.templates.is_empty()).then(|| {
+            let options = std::iter::once((String::new(), "空白仓库".to_owned()))
+                .chain(options.templates.iter().cloned())
+                .collect();
+            choice("模板", options, draft.template)
+        });
+        let licenses = options.licenses.clone();
+        column().gap(12).children((
+            pair(
+                choice("所有者", owners, draft.owner),
+                line("仓库名称", name, ""),
+            ),
+            line("说明", draft.description, ""),
+            templates,
+            checkbox("私有").model(draft.private),
+            when(
+                move || {
+                    draft
+                        .template
+                        .with(|template| template.as_deref() == Some(""))
+                },
+                move || {
+                    column().gap(12).children((
+                        checkbox("添加 README").model(readme),
+                        pair(
+                            choice("许可证", licenses.clone(), draft.license),
+                            line(".gitignore 模板", draft.ignore, "例如 Rust、Node"),
+                        ),
+                    ))
+                },
+            ),
+        ))
+    })
+    .into_any()
 }
 
 fn add_repository(app: App) -> impl IntoView {
@@ -212,6 +473,7 @@ fn add_repository(app: App) -> impl IntoView {
     let path = signal(String::new());
     let name = signal(String::new());
     let readme = signal(true);
+    let remote = RemoteDraft::new();
     let choice = move |value: Source, label: &'static str| {
         segmented_option(label)
             .selected(move || source.get() == value)
@@ -225,6 +487,7 @@ fn add_repository(app: App) -> impl IntoView {
                 choice(Source::Clone, "克隆"),
                 choice(Source::Existing, "已有目录"),
                 choice(Source::Empty, "新建"),
+                choice(Source::GitHub, "新建到 GitHub"),
             )),
             dynamic(source, move |source: &Source| -> AnyView {
                 match source {
@@ -239,6 +502,7 @@ fn add_repository(app: App) -> impl IntoView {
                             checkbox("添加 README").model(readme),
                         ))
                         .into_any(),
+                    Source::GitHub => remote_repository(app, name, readme, remote).into_any(),
                 }
             }),
         ),
@@ -247,6 +511,9 @@ fn add_repository(app: App) -> impl IntoView {
             Source::Clone => filled(url),
             Source::Existing => filled(path),
             Source::Empty => filled(name),
+            Source::GitHub => {
+                app.signed_in.get() && filled(name) && remote.owner.with(Option::is_some)
+            }
         },
         move || match source.get_untracked() {
             Source::Clone => app.clone_from(WorkspaceCloneRepoRequest {
@@ -271,6 +538,11 @@ fn add_repository(app: App) -> impl IntoView {
                 app.add_repo(move |context| {
                     backend::repos::workspace_create_local_repo(context, request)
                 });
+            }
+            Source::GitHub => {
+                if let Some(request) = remote.request(taken(name), readme.get_untracked()) {
+                    app.create_remote_repo(request);
+                }
             }
         },
     )
@@ -312,13 +584,16 @@ fn new_issue(app: App) -> impl IntoView {
     let title = signal(String::new());
     let body = signal(String::new());
     let labels = signal(String::new());
+    let assignees = signal(String::new());
+    let full_name = app.full_name_untracked().unwrap_or_default();
     form(
         app,
         "新建 Issue",
         (
             line("标题", title, ""),
             paragraphs("说明", body),
-            line("标签", labels, "用逗号分隔"),
+            names_field(app, full_name.clone(), Names::Labels, labels),
+            names_field(app, full_name, Names::Assignees, assignees),
         ),
         "创建",
         move || filled(title),
@@ -329,14 +604,8 @@ fn new_issue(app: App) -> impl IntoView {
             let request = GitHubCreateIssueRequest {
                 title: taken(title),
                 body: optional(body),
-                labels: labels.with_untracked(|labels| {
-                    labels
-                        .split([',', ','])
-                        .map(|label| label.trim().to_owned())
-                        .filter(|label| !label.is_empty())
-                        .collect()
-                }),
-                assignees: Vec::new(),
+                labels: labels.with_untracked(|labels| names(labels)),
+                assignees: assignees.with_untracked(|assignees| names(assignees)),
             };
             app.operate_github(
                 "创建 Issue",
@@ -371,9 +640,7 @@ fn new_pull_request(app: App) -> impl IntoView {
         "新建 Pull Request",
         (
             line("标题", title, ""),
-            row()
-                .gap(12)
-                .children((line("来源分支", head, ""), line("目标分支", base, ""))),
+            pair(line("来源分支", head, ""), line("目标分支", base, "")),
             paragraphs("说明", body),
             checkbox("草稿").model(draft),
         ),
@@ -421,9 +688,7 @@ fn new_release(app: App) -> impl IntoView {
         app,
         "新建 Release",
         (
-            row()
-                .gap(12)
-                .children((line("标签", tag, "v1.0.0"), line("目标", target, ""))),
+            pair(line("标签", tag, "v1.0.0"), line("目标", target, "")),
             line("标题", name, "默认使用标签名"),
             paragraphs("说明", body),
             row().gap(16).children((
@@ -536,6 +801,18 @@ fn sign_in(app: App) -> impl IntoView {
 }
 
 impl App {
+    /// 建好之后立即克隆,可以直接开始工作。
+    fn create_remote_repo(self, request: GitHubCreateRepoRequest) {
+        self.operate_github(
+            "新建 GitHub 仓库",
+            move |context| backend::github::github_create_repo(context, request),
+            move |repo| {
+                self.overlay.set(None);
+                self.clone_repo(repo);
+            },
+        );
+    }
+
     async fn wait_for_authorization(
         self,
         start: GitHubDeviceFlowStart,
@@ -687,9 +964,4 @@ impl App {
             .unwrap_or("main")
             .to_owned()
     }
-}
-
-/// 只有失败才提示的操作结果。
-pub fn quiet<T>(_: &T) -> Option<Outcome> {
-    None
 }

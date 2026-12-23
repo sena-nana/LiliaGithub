@@ -1,17 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use lilia_github_desktop::program::Desktop;
+use lilia_github_desktop::tray;
 use nana_ui::{
-    ApplicationIdentity, DiagnosticsConfig, HostedRunError, NanaApplication, RuntimeApplication,
-    WindowDescriptor,
+    DiagnosticsConfig, HostedRunError, NanaApplication, RuntimeApplication, WindowDescriptor,
 };
 
 fn main() -> Result<(), HostedRunError> {
-    let identity = ApplicationIdentity::new(
-        "dev.lilia.github",
-        "Lilia GitHub",
-        env!("CARGO_PKG_VERSION"),
+    let identity = nana_ui_platform::application_identity!(
+        id: "dev.lilia.github",
+        name: "Lilia GitHub",
+        version: env!("CARGO_PKG_VERSION"),
+        vendor: "Lilia",
     );
+    tray::enable();
     NanaApplication::builder(identity)
         .diagnostics(DiagnosticsConfig::default())
         .run::<RuntimeApplication<Desktop>>(

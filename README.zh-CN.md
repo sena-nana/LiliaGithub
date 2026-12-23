@@ -186,7 +186,7 @@ yarn docs:preview
 
 ### 原生桌面端(预览)
 
-`desktop/` 是用 NanaUI 重写的原生界面,与 Tauri 应用共用后端 crate、设置和已保存的凭据,请不要同时运行两者。它还没有安装包;功能对照与切换条件见[迁移说明](docs/design/native-desktop-migration.md)。
+`desktop/` 是用 NanaUI 重写的原生界面,与 Tauri 应用共用后端 crate、设置和已保存的凭据,请不要同时运行两者。Release 流程会把它的安装包加入同一份草稿 Release;功能对照与切换条件见[迁移说明](docs/design/native-desktop-migration.md)。
 
 ```bash
 cd desktop

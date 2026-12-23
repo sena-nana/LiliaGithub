@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use lilia_github_contracts::workspace::{
-    BulkSyncOperation, GitHubRepoPage, GitHubRepoSummary, RepoSummary, WorkspaceCloneRepoRequest,
-    WorkspaceCloneRepositoryRef, WorkspaceCloneTarget, WorkspaceRepoPlacement,
+    BulkSyncOperation, GitHubRepoSummary, RepoSummary, WorkspaceCloneRepoRequest,
+    WorkspaceCloneRepositoryRef, WorkspaceCloneTarget, WorkspaceRepoPathMode,
+    WorkspaceRepoPlacement, WorkspaceSettings,
 };
 use lilia_github_workspace::workspace as backend;
 use nana_ui::icons_tabler as icons;
@@ -14,6 +15,7 @@ use nana_ui::runtime::view::{
 };
 use nana_ui::runtime::{ActionMenu, ActionMenuItem, StatusTone};
 
+use super::dialogs;
 use super::kit::{self, Loaded, Record, loaded};
 use crate::format::relative_time;
 use crate::state::{App, Overlay, RepoKey, Tab};
@@ -23,6 +25,7 @@ use crate::sync::marks;
 enum Scope {
     Local,
     GitHub,
+    Watched,
 }
 
 pub fn view(app: App) -> impl IntoView {
@@ -39,6 +42,7 @@ pub fn view(app: App) -> impl IntoView {
             segmented().children((
                 choice(Scope::Local, "本地"),
                 choice(Scope::GitHub, "GitHub"),
+                choice(Scope::Watched, "关注"),
             )),
             kit::spacer(),
             row().width(kit::px(220.0)).children(
@@ -62,7 +66,8 @@ pub fn view(app: App) -> impl IntoView {
         )),
         dynamic(scope, move |scope: &Scope| match scope {
             Scope::Local => local(app, query).into_any(),
-            Scope::GitHub => remote(app, query).into_any(),
+            Scope::GitHub => remote(app, query, false).into_any(),
+            Scope::Watched => remote(app, query, true).into_any(),
         })
         .grow(),
     ))
@@ -161,7 +166,7 @@ fn repo_tools(app: App, id: String) -> impl IntoView {
                 .with(|settings| settings.favorite_repo_ids.contains(&id))
         })
     };
-    let hidden = id.clone();
+    let (hidden, moved) = (id.clone(), id.clone());
     row().gap(2).children((
         icon_button(icons::STAR, move || {
             Arc::<str>::from(if favorite.get() {
@@ -181,6 +186,9 @@ fn repo_tools(app: App, id: String) -> impl IntoView {
                 backend::settings::workspace_set_local_repo_favorite(context, id, next)
             });
         }),
+        icon_button(icons::FOLDER, "移到分组")
+            .compact(true)
+            .on_activate(move || app.choose_group(moved.clone())),
         icon_button(icons::EYE_OFF, "从列表隐藏")
             .compact(true)
             .on_activate(move || {
@@ -193,79 +201,109 @@ fn repo_tools(app: App, id: String) -> impl IntoView {
     ))
 }
 
-fn remote(app: App, query: nana_ui::runtime::view::Signal<String>) -> impl IntoView {
-    when(move || app.signed_in.get(), move || remote_list(app, query))
-        .otherwise(move || {
-            kit::centered(
-                nana_ui::runtime::view::empty_state("登录后查看 GitHub 仓库")
-                    .icon(Some(icons::BRAND_GITHUB))
-                    .action(
-                        kit::primary("登录 GitHub", icons::LOGIN)
-                            .on_activate(move || app.overlay.set(Some(Overlay::SignIn))),
-                    ),
-            )
-        })
-        .grow()
+fn remote(app: App, query: nana_ui::runtime::view::Signal<String>, watched: bool) -> impl IntoView {
+    when(
+        move || app.signed_in.get(),
+        move || remote_list(app, query, watched),
+    )
+    .otherwise(move || {
+        kit::centered(
+            nana_ui::runtime::view::empty_state("登录后查看 GitHub 仓库")
+                .icon(Some(icons::BRAND_GITHUB))
+                .action(
+                    kit::primary("登录 GitHub", icons::LOGIN)
+                        .on_activate(move || app.overlay.set(Some(Overlay::SignIn))),
+                ),
+        )
+    })
+    .grow()
 }
 
-fn remote_list(app: App, query: nana_ui::runtime::view::Signal<String>) -> impl IntoView {
+fn remote_list(
+    app: App,
+    query: nana_ui::runtime::view::Signal<String>,
+    watched: bool,
+) -> impl IntoView {
     let page = signal(1_u32);
     let data = resource(
         move || page.get(),
         move |page| {
-            let request = app
-                .call(move |context| backend::github::github_list_repos(context, None, Some(page)));
+            let request = app.call(move |context| async move {
+                if watched {
+                    let page =
+                        backend::github::github_list_watched_repos(context, Some(page)).await?;
+                    return Ok((page.items, page.next_page));
+                }
+                let page = backend::github::github_list_repos(context, None, Some(page)).await?;
+                Ok((page.items, page.next_page))
+            });
             async move { Loaded::new(request.await) }
         },
     );
-    loaded(data, move |result: &GitHubRepoPage| {
-        let items = Arc::new(result.items.clone());
-        let next_page = result.next_page;
-        let rows = computed(move || {
-            query.with(|query| {
-                items
-                    .iter()
-                    .filter(|repo| {
-                        matches(
-                            query,
-                            &[&repo.full_name, repo.description.as_deref().unwrap_or("")],
+    loaded(
+        data,
+        move |result: &(Vec<GitHubRepoSummary>, Option<u32>)| {
+            if result.0.is_empty() && page.get_untracked() == 1 {
+                return kit::empty(
+                    icons::BRAND_GITHUB,
+                    if watched {
+                        "没有关注的仓库"
+                    } else {
+                        "GitHub 上还没有仓库"
+                    },
+                    "",
+                );
+            }
+            let items = Arc::new(result.0.clone());
+            let next_page = result.1;
+            let rows = computed(move || {
+                query.with(|query| {
+                    items
+                        .iter()
+                        .filter(|repo| {
+                            matches(
+                                query,
+                                &[&repo.full_name, repo.description.as_deref().unwrap_or("")],
+                            )
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+            });
+            kit::fill()
+                .children((
+                    kit::inset(
+                        each_virtual(
+                            rows,
+                            |repo: &GitHubRepoSummary| repo.id,
+                            kit::RECORD_HEIGHT,
+                            move |repo: GitHubRepoSummary| remote_row(app, repo),
                         )
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-        });
-        kit::fill().children((
-            kit::inset(
-                each_virtual(
-                    rows,
-                    |repo: &GitHubRepoSummary| repo.id,
-                    kit::RECORD_HEIGHT,
-                    move |repo: GitHubRepoSummary| remote_row(app, repo),
-                )
-                .gap(2.0)
-                .grow(),
-            ),
-            when(
-                move || page.get() > 1 || next_page.is_some(),
-                move || {
-                    kit::bar().children((
-                        kit::spacer(),
-                        kit::action("上一页", icons::CHEVRON_LEFT)
-                            .disabled(move || page.get() <= 1)
-                            .on_activate(move || page.update(|page| *page -= 1)),
-                        kit::action("下一页", icons::CHEVRON_RIGHT)
-                            .disabled(next_page.is_none())
-                            .on_activate(move || {
-                                if let Some(next) = next_page {
-                                    page.set(next);
-                                }
-                            }),
-                    ))
-                },
-            ),
-        ))
-    })
+                        .gap(2.0)
+                        .grow(),
+                    ),
+                    when(
+                        move || page.get() > 1 || next_page.is_some(),
+                        move || {
+                            kit::bar().children((
+                                kit::spacer(),
+                                kit::action("上一页", icons::CHEVRON_LEFT)
+                                    .disabled(move || page.get() <= 1)
+                                    .on_activate(move || page.update(|page| *page -= 1)),
+                                kit::action("下一页", icons::CHEVRON_RIGHT)
+                                    .disabled(next_page.is_none())
+                                    .on_activate(move || {
+                                        if let Some(next) = next_page {
+                                            page.set(next);
+                                        }
+                                    }),
+                            ))
+                        },
+                    ),
+                ))
+                .into_any()
+        },
+    )
 }
 
 fn remote_row(app: App, repo: GitHubRepoSummary) -> impl IntoView {
@@ -453,6 +491,133 @@ fn blocked_text(blocked: &[lilia_github_contracts::workspace::BulkSyncRepo]) -> 
         .map(|entry| format!("{}({})", entry.repo.name, entry.reason))
         .collect::<Vec<_>>()
         .join("、")
+}
+
+// ---- 分组 ----
+
+fn group_of(settings: &WorkspaceSettings, repo_id: &str) -> Option<String> {
+    settings
+        .repo_groups
+        .iter()
+        .find(|group| group.repo_ids.iter().any(|id| id == repo_id))
+        .map(|group| group.id.clone())
+}
+
+fn group_form(app: App, repo_id: String) -> impl IntoView {
+    let (options, current) = app.settings.with_untracked(|settings| {
+        let groups = settings
+            .repo_groups
+            .iter()
+            .map(|group| (group.id.clone(), group.name.clone()));
+        let options: Vec<_> = [(String::new(), "不分组".to_owned())]
+            .into_iter()
+            .chain(groups)
+            .collect();
+        (options, group_of(settings, &repo_id).unwrap_or_default())
+    });
+    let group = signal(Some(Arc::<str>::from(current.as_str())));
+    let name = signal(String::new());
+    dialogs::form(
+        app,
+        "移到分组",
+        (
+            dialogs::choice("分组", options, group),
+            dialogs::line("新建分组", name, "填写后移到新的分组"),
+        ),
+        "移动",
+        move || {
+            dialogs::filled(name) || group.with(|group| group.as_deref() != Some(current.as_str()))
+        },
+        move || {
+            app.move_to_group(
+                repo_id.clone(),
+                dialogs::chosen(group),
+                dialogs::optional(name),
+            );
+        },
+    )
+}
+
+impl App {
+    pub fn choose_group(self, repo_id: String) {
+        self.present(move |app| group_form(app, repo_id.clone()));
+    }
+
+    /// 只调整分组,不移动磁盘上的目录。
+    fn move_to_group(self, repo_id: String, group: Option<String>, new_group: Option<String>) {
+        self.busy.set(Some("移动仓库".to_owned()));
+        spawn_local(async move {
+            let result = self
+                .call(move |context| async move {
+                    let group = match new_group {
+                        Some(name) => {
+                            let known: Vec<_> =
+                                backend::settings::workspace_get_settings(context.clone())?
+                                    .repo_groups
+                                    .into_iter()
+                                    .map(|group| group.id)
+                                    .collect();
+                            backend::settings::workspace_create_repo_group(context.clone(), name)?
+                                .repo_groups
+                                .into_iter()
+                                .find(|group| !known.contains(&group.id))
+                                .map(|group| group.id)
+                        }
+                        None => group,
+                    };
+                    backend::settings::workspace_move_repo_to_group(
+                        context,
+                        repo_id,
+                        group,
+                        Some(WorkspaceRepoPathMode::Keep),
+                    )
+                    .await
+                })
+                .await;
+            self.busy.set(None);
+            match result {
+                Ok(result) => {
+                    self.settings.set(result.settings);
+                    self.overlay.set(None);
+                }
+                Err(message) => self.notify(StatusTone::Danger, "仓库未移动", message),
+            }
+        });
+    }
+
+    pub fn rename_group(self, id: String, name: String) {
+        self.present(move |app| {
+            let id = id.clone();
+            dialogs::prompt(
+                app,
+                "重命名分组",
+                "名称",
+                name.clone(),
+                "重命名",
+                move |name| {
+                    let id = id.clone();
+                    app.change_settings("分组未重命名", move |context| {
+                        backend::settings::workspace_rename_repo_group(context, id, name)
+                    });
+                },
+            )
+        });
+    }
+
+    pub fn delete_group(self, id: String, name: String) {
+        self.confirm(
+            format!("删除分组「{name}」"),
+            "里面的仓库会保留,只是不再分组。",
+            "删除",
+            true,
+            move || {
+                let id = id.clone();
+                self.change_settings("分组未删除", move |context| {
+                    backend::settings::workspace_delete_repo_group(context, id)
+                });
+            },
+        );
+    }
 }
 
 /// 供其他页面复用的「更多」菜单。

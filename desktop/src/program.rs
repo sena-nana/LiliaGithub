@@ -13,6 +13,7 @@ use nana_ui::theme::{CompiledTheme, builtin_theme_arc};
 use nana_ui::{
     ApplicationState, ApplicationWindow, RoutedInput, RuntimeProgramContext, RuntimeProgramUpdate,
 };
+use nana_ui_platform::host::WindowCommand;
 use nana_ui_platform::{WindowEvent, WindowId};
 
 use crate::state::{App, Overlay, RepoKey, Route, Tab};
@@ -107,9 +108,10 @@ fn run(app: App, id: &str) {
         return;
     }
     if let Some(label) = id.strip_prefix(TAB_PREFIX) {
-        if let Some(tab) = Tab::LOCAL
+        let tabs = app.repo_key_untracked().map(|key| Tab::of(&key));
+        if let Some(tab) = tabs
+            .unwrap_or_default()
             .into_iter()
-            .chain(Tab::GITHUB)
             .find(|tab| tab.label() == label)
         {
             app.tab.set(tab);
@@ -147,11 +149,10 @@ fn palette_items(app: App, query: &str) -> Vec<CommandPaletteItem> {
             items.push(item);
         }
     }
-    let tabs: Vec<Tab> = match app.route.get_untracked() {
-        Route::Repo(RepoKey::Local(_)) => Tab::LOCAL.into_iter().chain(Tab::GITHUB).collect(),
-        Route::Repo(RepoKey::Remote(_)) => Tab::GITHUB.to_vec(),
-        _ => Vec::new(),
-    };
+    let tabs = app
+        .repo_key_untracked()
+        .map(|key| Tab::of(&key))
+        .unwrap_or_default();
     items.extend(
         tabs.into_iter()
             .filter(|tab| matches(tab.label()))
@@ -294,6 +295,7 @@ impl ApplicationState for Desktop {
             let app = App::new(host::data_directory().expect("找不到用户数据目录"));
             app.attach_window(handle);
             app.start();
+            app.start_tray();
             created = Some(app);
             let overlays = entity_ref::<OverlayHost>();
             with_refs(ui::shell::view(app, overlays), overlays)
@@ -388,9 +390,28 @@ impl ApplicationState for Desktop {
         RuntimeProgramUpdate::default()
     }
 
+    fn close_requested(
+        &mut self,
+        id: WindowId,
+        _: &mut HashMap<WindowId, ApplicationWindow>,
+        _: &RuntimeProgramContext<Message>,
+    ) -> RuntimeProgramUpdate {
+        match self.app().filter(|app| app.closes_to_tray()) {
+            Some(app) => {
+                app.hide_window();
+                RuntimeProgramUpdate::default()
+            }
+            None => RuntimeProgramUpdate {
+                window_commands: vec![WindowCommand::Close(id)],
+                ..RuntimeProgramUpdate::default()
+            },
+        }
+    }
+
     /// 窗口关闭后停掉应用启动的项目进程,再让后台收尾。
     fn window_closed(&mut self, _: WindowId) {
         if let Some(session) = self.session.take() {
+            nana_ui::remove_tray();
             session.app.shutdown();
         }
     }

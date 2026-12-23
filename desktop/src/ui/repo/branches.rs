@@ -1,15 +1,18 @@
-//! 分支:切换、合并、删除与新建。
+//! 分支:切换、合并、变基、重命名、上游、删除与新建。
 
 use std::path::Path;
+use std::sync::Arc;
 
 use lilia_github_contracts::workspace::{BranchSummary, RepoMergePullResult};
 use lilia_github_workspace::workspace::repos;
 use nana_ui::icons_tabler as icons;
 use nana_ui::runtime::StatusTone;
-use nana_ui::runtime::view::{IntoView, computed, dynamic, each_virtual, row};
+use nana_ui::runtime::view::{IntoView, computed, dynamic, each_virtual, row, signal};
 
+use super::super::dialogs;
 use super::super::kit::{self, Record};
 use super::super::repositories::{menu_item, more_menu};
+use super::changes::operation_outcome;
 use crate::format::relative_time;
 use crate::state::{App, Outcome, Overlay};
 
@@ -135,11 +138,27 @@ fn branch_row(app: App, entry: Entry) -> impl IntoView {
             StatusTone::Neutral
         },
     };
-    let (checkout, merge, remove) = (entry.name.clone(), entry.name.clone(), entry.name.clone());
     let item = kit::record(&record).read_only(true).selected(entry.current);
+    let own = (!entry.remote).then(|| {
+        let (rename, upstream) = (entry.name.clone(), entry.name.clone());
+        (
+            menu_item("重命名…", false, move || {
+                app.rename_branch(rename.clone())
+            }),
+            menu_item("设置上游…", false, move || {
+                app.choose_upstream(upstream.clone())
+            }),
+        )
+    });
     if entry.current {
-        return item.into_any();
+        return item.trailing(more_menu().children(own)).into_any();
     }
+    let (checkout, merge, rebase, remove) = (
+        entry.name.clone(),
+        entry.name.clone(),
+        entry.name.clone(),
+        entry.name.clone(),
+    );
     let removable = !entry.remote && !entry.protected && !entry.elsewhere;
     item.trailing(
         row().gap(4).children((
@@ -164,6 +183,10 @@ fn branch_row(app: App, entry: Entry) -> impl IntoView {
                         },
                     );
                 }),
+                menu_item("把当前分支变基到这里", false, move || {
+                    app.rebase_onto(rebase.clone())
+                }),
+                own,
                 removable.then(|| {
                     menu_item("删除分支", true, move || {
                         let branch = remove.clone();
@@ -189,4 +212,90 @@ fn branch_row(app: App, entry: Entry) -> impl IntoView {
         )),
     )
     .into_any()
+}
+
+impl App {
+    fn rename_branch(self, branch: String) {
+        self.present(move |app| {
+            let old = branch.clone();
+            dialogs::prompt(
+                app,
+                "重命名分支",
+                "名称",
+                branch.clone(),
+                "重命名",
+                move |name| {
+                    let old = old.clone();
+                    app.operate(
+                        "重命名分支",
+                        move |context, id| repos::repo_rename_branch(context, id, old, name),
+                        |_| None,
+                    );
+                },
+            )
+        });
+    }
+
+    fn choose_upstream(self, branch: String) {
+        let (current, remotes) = self.detail.with_untracked(|detail| {
+            let branches = detail.iter().flat_map(|detail| &detail.branches);
+            (
+                branches
+                    .clone()
+                    .find(|known| known.name == branch && !known.remote)
+                    .and_then(|known| known.upstream.clone()),
+                branches
+                    .filter(|known| known.remote)
+                    .map(|known| known.name.clone())
+                    .collect::<Vec<_>>(),
+            )
+        });
+        self.present(move |app| {
+            let value = signal(current.as_deref().map(Arc::<str>::from));
+            let branch = branch.clone();
+            let current = current.clone();
+            dialogs::form(
+                app,
+                "设置上游",
+                dialogs::choice(
+                    "远端分支",
+                    remotes
+                        .iter()
+                        .map(|name| (name.clone(), name.clone()))
+                        .collect(),
+                    value,
+                ),
+                "保存",
+                move || {
+                    value.with(|value| value.is_some() && value.as_deref() != current.as_deref())
+                },
+                move || {
+                    let Some(upstream) = dialogs::chosen(value) else {
+                        return;
+                    };
+                    let branch = branch.clone();
+                    app.overlay.set(None);
+                    app.operate(
+                        "设置上游",
+                        move |context, id| repos::repo_set_upstream(context, id, branch, upstream),
+                        |_| None,
+                    );
+                },
+            )
+        });
+    }
+
+    fn rebase_onto(self, branch: String) {
+        let Some(summary) = self.summary_untracked() else {
+            return;
+        };
+        self.keeping_changes("变基", &summary, move |mode| {
+            let branch = branch.clone();
+            self.operate(
+                "变基",
+                move |context, id| repos::repo_start_rebase(context, id, Some(branch), Some(mode)),
+                operation_outcome("变基"),
+            );
+        });
+    }
 }

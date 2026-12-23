@@ -309,6 +309,14 @@ fn entry(
             let group = selection.group;
             let path = selection.path.clone();
             let discard_path = path.clone();
+            let ignore_path = path.clone();
+            let untracked = group == Group::Unstaged
+                && app.detail.with_untracked(|detail| {
+                    detail
+                        .iter()
+                        .flat_map(|detail| &detail.changes)
+                        .any(|change| change.untracked && change.path == path)
+                });
             let item = widget(ListItem::new(label).auto_height(true))
                 .height(kit::px(ROW_HEIGHT))
                 .detail(status)
@@ -321,6 +329,11 @@ fn entry(
                 Group::Unstaged => item
                     .tools(
                         row().gap(2).children((
+                            untracked.then(|| {
+                                icon_button(icons::EYE_OFF, "加入 .gitignore")
+                                    .compact(true)
+                                    .on_activate(move || app.ignore(ignore_path.clone()))
+                            }),
                             icon_button(icons::ARROW_BACK_UP, "丢弃改动")
                                 .compact(true)
                                 .on_activate(move || app.discard(discard_path.clone())),
@@ -665,6 +678,7 @@ fn stash(
         loaded(data, |detail: &RepoStashDetail| {
             kit::scroll(super::file_changes(
                 detail.files.iter().map(Into::into).collect(),
+                None,
             ))
         }),
     ))
@@ -692,6 +706,14 @@ impl App {
         self.operate(
             "取消暂存",
             move |context, id| repos::repo_unstage_files(context, id, files),
+            |_| None,
+        );
+    }
+
+    fn ignore(self, path: String) {
+        self.operate(
+            "忽略",
+            move |context, id| repos::repo_add_files_to_gitignore(context, id, vec![path]),
             |_| None,
         );
     }

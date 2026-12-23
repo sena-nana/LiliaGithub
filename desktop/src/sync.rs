@@ -127,19 +127,28 @@ impl App {
         );
     }
 
-    /// 工作区不干净时先说明会发生什么,再暂存、拉取、恢复。
     pub fn pull(self, merge: bool, summary: &RepoSummary) {
+        self.keeping_changes("拉取", summary, move |mode| self.pull_with(merge, mode));
+    }
+
+    /// 工作区不干净时先说明会发生什么,再暂存、执行、恢复。
+    pub fn keeping_changes(
+        self,
+        name: &'static str,
+        summary: &RepoSummary,
+        action: impl Fn(RepoPullLocalChangesMode) + Send + Sync + 'static,
+    ) {
         let dirty = dirty_count(summary);
         if dirty == 0 {
-            self.pull_with(merge, RepoPullLocalChangesMode::Reject);
+            action(RepoPullLocalChangesMode::Reject);
             return;
         }
         self.confirm(
             "工作区有未提交的改动",
-            format!("会先暂存这 {dirty} 个文件,拉取完成后再恢复。"),
-            "暂存并拉取",
+            format!("会先暂存这 {dirty} 个文件,{name}完成后再恢复。"),
+            format!("暂存并{name}"),
             false,
-            move || self.pull_with(merge, RepoPullLocalChangesMode::Stash),
+            move || action(RepoPullLocalChangesMode::Stash),
         );
     }
 

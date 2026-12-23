@@ -8,8 +8,8 @@ use lilia_github_workspace::workspace as backend;
 use nana_ui::icons_tabler as icons;
 use nana_ui::runtime::view::{
     Computed, DesktopShellElExt, EntityRef, IntoView, SidebarFrameElExt, SidebarRowElExt,
-    SidebarRowSlotsElExt, column, computed, dynamic, each, icon, row, sidebar_row, spinner, when,
-    widget,
+    SidebarRowSlotsElExt, SidebarSectionElExt, column, computed, dynamic, each, icon, row,
+    sidebar_row, spinner, when, widget,
 };
 use nana_ui::runtime::{
     ActionMenu, ActionMenuItem, Activate, DesktopShell, Icon, LengthSpec, MenuItemMark,
@@ -17,6 +17,7 @@ use nana_ui::runtime::{
     Stack, StatusTone, Toast, ToastDismissed, ToastTone,
 };
 
+use super::repositories::{menu_item, more_menu};
 use super::{dialogs, inbox, kit, repo, repositories, settings};
 use crate::program::Message;
 use crate::state::{App, Notice, Overlay, RepoKey, Route, Tab};
@@ -223,7 +224,8 @@ fn sidebar(app: App) -> impl IntoView {
             settings
                 .repo_groups
                 .iter()
-                .filter(|group| !group.repo_ids.is_empty())
+                // 自己建的分组即使空着也显示,否则无从管理。
+                .filter(|group| !group.repo_ids.is_empty() || group.organization_login.is_none())
                 .map(|group| (group.id.clone(), group.name.clone()))
                 .collect::<Vec<_>>()
         })
@@ -234,6 +236,7 @@ fn sidebar(app: App) -> impl IntoView {
             groups,
             |group: &(String, String)| group.clone(),
             move |(id, name)| {
+                let group = id.clone();
                 let rows = section_rows(app, move |settings| {
                     settings
                         .repo_groups
@@ -242,7 +245,16 @@ fn sidebar(app: App) -> impl IntoView {
                         .map(|group| group.repo_ids.clone())
                         .unwrap_or_default()
                 });
-                section(app, name, rows)
+                let (renamed, deleted) = ((group.clone(), name.clone()), (group, name.clone()));
+                let tools = more_menu().children((
+                    menu_item("重命名…", false, move || {
+                        app.rename_group(renamed.0.clone(), renamed.1.clone());
+                    }),
+                    menu_item("删除分组", true, move || {
+                        app.delete_group(deleted.0.clone(), deleted.1.clone());
+                    }),
+                ));
+                section_view(app, name, rows, Some(tools))
             },
         )
         .gap(12),
@@ -321,30 +333,46 @@ fn section_rows(
 fn section(app: App, title: String, rows: Computed<Vec<RepoRow>>) -> impl IntoView {
     when(
         move || rows.with(|rows| !rows.is_empty()),
-        move || {
-            widget(SidebarSection::new(title.clone()).collapsible(true)).children(
-                each(rows, RepoRow::clone_key, move |entry: RepoRow| {
-                    let key = RepoKey::Local(entry.id);
-                    let current = Route::Repo(key.clone());
-                    sidebar_row(entry.name)
-                        .tone(if entry.conflict {
-                            SidebarRowTone::Error
-                        } else {
-                            SidebarRowTone::Default
-                        })
-                        .state(move || {
-                            if app.route.with(|route| *route == current) {
-                                SidebarRowState::Active
-                            } else {
-                                SidebarRowState::Idle
-                            }
-                        })
-                        .trailing(kit::meta(entry.mark))
-                        .on(move |_: &Activate| app.open_repo(key.clone(), Tab::Changes))
+        move || section_view(app, title.clone(), rows, None::<()>),
+    )
+}
+
+fn section_view(
+    app: App,
+    title: String,
+    rows: Computed<Vec<RepoRow>>,
+    tools: Option<impl IntoView>,
+) -> impl IntoView {
+    let section = widget(
+        SidebarSection::new(title)
+            .collapsible(true)
+            .empty_text("没有仓库"),
+    );
+    let section = match tools {
+        Some(tools) => section.tools(tools),
+        None => section,
+    };
+    section.children(
+        each(rows, RepoRow::clone_key, move |entry: RepoRow| {
+            let key = RepoKey::Local(entry.id);
+            let current = Route::Repo(key.clone());
+            sidebar_row(entry.name)
+                .tone(if entry.conflict {
+                    SidebarRowTone::Error
+                } else {
+                    SidebarRowTone::Default
                 })
-                .gap(1),
-            )
-        },
+                .state(move || {
+                    if app.route.with(|route| *route == current) {
+                        SidebarRowState::Active
+                    } else {
+                        SidebarRowState::Idle
+                    }
+                })
+                .trailing(kit::meta(entry.mark))
+                .on(move |_: &Activate| app.open_repo(key.clone(), Tab::Changes))
+        })
+        .gap(1),
     )
 }
 

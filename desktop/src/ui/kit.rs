@@ -363,6 +363,25 @@ pub fn state_filter(
     )
 }
 
+/// 清单上方的新建按钮。
+pub struct Create {
+    label: &'static str,
+    open: Box<dyn Fn(App) + Send>,
+}
+
+impl Create {
+    pub fn new(label: &'static str, open: impl Fn(App) + Send + 'static) -> Self {
+        Self {
+            label,
+            open: Box::new(open),
+        }
+    }
+
+    pub fn overlay(label: &'static str, overlay: Overlay) -> Self {
+        Self::new(label, move |app| app.overlay.set(Some(overlay.clone())))
+    }
+}
+
 pub struct MasterDetail {
     pub app: App,
     pub items: Computed<Vec<Record>>,
@@ -370,7 +389,7 @@ pub struct MasterDetail {
     pub status: Computed<ListStatus>,
     pub retry: Box<dyn Fn() + Send + Sync>,
     pub filter: AnyView,
-    pub create: Option<(&'static str, Overlay)>,
+    pub create: Option<Create>,
     pub empty: (Icon, &'static str),
     pub detail: Box<dyn Fn(&str) -> AnyView + Send>,
 }
@@ -427,9 +446,9 @@ pub fn master_detail(page: MasterDetail) -> impl IntoView {
                     .accessible_name("筛选")
                     .clear_label("清空"),
             ),
-            create.map(|(label, overlay)| {
-                icon_button(nana_ui::icons_tabler::PLUS, label)
-                    .on_activate(move || app.overlay.set(Some(overlay)))
+            create.map(|create| {
+                icon_button(nana_ui::icons_tabler::PLUS, create.label)
+                    .on_activate(move || (create.open)(app))
             }),
         )),
         dynamic(status, move |status: &ListStatus| match status {

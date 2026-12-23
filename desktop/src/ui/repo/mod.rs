@@ -3,6 +3,8 @@
 mod actions;
 mod branches;
 mod changes;
+pub mod conversation;
+mod discussions;
 mod files;
 mod history;
 mod issues;
@@ -12,16 +14,21 @@ mod run;
 
 use std::sync::Arc;
 
+use lilia_github_contracts::workspace::GitHubRepositorySubscriptionMode;
 use lilia_github_contracts::workspace::{CommitDiffHunk, CommitFileChange};
-use lilia_github_workspace::workspace as backend;
+use lilia_github_workspace::workspace::github;
 use nana_ui::core::ButtonKind;
 use nana_ui::icons_tabler as icons;
-use nana_ui::runtime::view::{AnyView, IntoView, column, computed, dynamic, each, when, widget};
+use nana_ui::runtime::view::{
+    AnyView, IntoView, column, computed, dynamic, each, segmented, segmented_option, signal, when,
+    widget,
+};
 use nana_ui::runtime::{
-    Activate, DiffHunk, DiffLine, DiffView, NativeMarkdown, SemanticColorRole, TabOption, Tabs,
+    DiffEvent, DiffHunk, DiffLine, DiffReviewActions, DiffView, SemanticColorRole, TabOption, Tabs,
     TabsEvent, Text,
 };
 
+use super::dialogs;
 use super::kit;
 use super::repositories::{menu_item, more_menu};
 use crate::attention::dirty_count;
@@ -30,17 +37,21 @@ use crate::sync::NextSync;
 
 pub fn view(app: App, key: RepoKey) -> impl IntoView {
     let local = matches!(key, RepoKey::Local(_));
+    let pages = Tab::of(&key);
     kit::fill().children((
         header(app, key),
-        tabs(app, local),
+        tabs(app, pages),
         dynamic(app.tab, move |tab: &Tab| match tab {
             Tab::Changes => changes::view(app).into_any(),
             Tab::History => history::view(app).into_any(),
             Tab::Branches => branches::view(app).into_any(),
-            Tab::Files => files::view(app).into_any(),
+            // 没有克隆的仓库从 GitHub 读文件,同样需要登录。
+            Tab::Files if local => files::view(app).into_any(),
+            Tab::Files => on_github(app, |app, _| files::view(app)),
             Tab::Run => run::view(app).into_any(),
             Tab::Issues => on_github(app, issues::view),
             Tab::PullRequests => on_github(app, pulls::view),
+            Tab::Discussions => on_github(app, discussions::view),
             Tab::Actions => on_github(app, actions::view),
             Tab::Releases => on_github(app, releases::view),
         })
@@ -161,11 +172,18 @@ fn local_actions(app: App) -> impl IntoView {
         when(
             move || has_github.get(),
             move || {
-                menu_item("在 GitHub 查看", false, move || {
-                    if let Some(name) = app.full_name_untracked() {
-                        app.open_url(format!("https://github.com/{name}"));
-                    }
-                })
+                (
+                    menu_item("通知设置…", false, move || {
+                        if let Some(name) = app.full_name_untracked() {
+                            app.edit_subscription(name);
+                        }
+                    }),
+                    menu_item("在 GitHub 查看", false, move || {
+                        if let Some(name) = app.full_name_untracked() {
+                            app.open_url(format!("https://github.com/{name}"));
+                        }
+                    }),
+                )
             },
         ),
     ));
@@ -190,17 +208,18 @@ fn remote_actions(app: App, full_name: String) -> impl IntoView {
                     );
                 }
             }),
-        kit::action("在 GitHub 查看", icons::EXTERNAL_LINK)
-            .on_activate(move || app.open_url(url.clone())),
+        more_menu().children((
+            menu_item("通知设置…", false, move || {
+                app.edit_subscription(full_name.clone())
+            }),
+            menu_item("在 GitHub 查看", false, move || {
+                app.open_url(url.clone())
+            }),
+        )),
     ))
 }
 
-fn tabs(app: App, local: bool) -> impl IntoView {
-    let all: Vec<Tab> = if local {
-        Tab::LOCAL.into_iter().chain(Tab::GITHUB).collect()
-    } else {
-        Tab::GITHUB.to_vec()
-    };
+fn tabs(app: App, all: Vec<Tab>) -> impl IntoView {
     let options = {
         let all = all.clone();
         computed(move || {
@@ -264,13 +283,16 @@ fn unified(patch: &str) -> AnyView {
 }
 
 /// 提交、储藏与 PR 共用的文件差异列表。
-fn file_changes(files: Vec<FileChange>) -> impl IntoView {
+///
+/// `on_line` 存在时每个改动行都可以评论。
+fn file_changes(files: Vec<FileChange>, on_line: Option<LineAction>) -> impl IntoView {
     let files = computed(move || files.clone());
     each(
         files,
         |file: &FileChange| file.path.clone(),
-        |file: FileChange| {
+        move |file: FileChange| {
             let hunks = file.hunks;
+            let path = file.path.clone();
             column().gap(6).children((
                 kit::line().children((
                     widget(Text::new(file.path).truncating()),
@@ -283,12 +305,42 @@ fn file_changes(files: Vec<FileChange>) -> impl IntoView {
                 if hunks.is_empty() {
                     kit::paragraph("没有可显示的文本差异").into_any()
                 } else {
-                    widget(DiffView::new(hunks).review_actions(false)).into_any()
+                    diff(path, hunks, on_line.clone()).into_any()
                 },
             ))
         },
     )
     .gap(20)
+}
+
+/// 对某个文件的一行改动执行的操作。
+type LineAction = Arc<dyn Fn(&str, &DiffLine) + Send + Sync>;
+
+fn diff(path: String, hunks: Vec<DiffHunk>, on_line: Option<LineAction>) -> impl IntoView {
+    let Some(act) = on_line else {
+        return widget(DiffView::new(hunks).review_actions(false)).into_any();
+    };
+    let shown = hunks.clone();
+    widget(
+        DiffView::new(hunks)
+            .review_actions(DiffReviewActions::HunkAndLine)
+            .accept_label("评论")
+            .allow_reject(false),
+    )
+    .on(move |event: &DiffEvent| {
+        let line = match event {
+            DiffEvent::LineAccepted { hunk, line } => {
+                shown.get(*hunk).and_then(|hunk| hunk.lines.get(*line))
+            }
+            // 对整段的评论落在这段最后一行。
+            DiffEvent::HunkAccepted { hunk } => shown.get(*hunk).and_then(|hunk| hunk.lines.last()),
+            _ => None,
+        };
+        if let Some(line) = line {
+            act(&path, line);
+        }
+    })
+    .into_any()
 }
 
 #[derive(Clone, PartialEq)]
@@ -331,125 +383,61 @@ fn diff_hunk(hunk: &CommitDiffHunk) -> DiffHunk {
     )
 }
 
-// ---- 讨论 ----
+// ---- 通知订阅 ----
 
-/// Issue 与 PR 正文;链接交给系统浏览器。
-fn markdown(app: App, source: &str) -> AnyView {
-    if source.trim().is_empty() {
-        return kit::paragraph("没有说明").into_any();
+impl App {
+    fn edit_subscription(self, full_name: String) {
+        let name = full_name.clone();
+        self.operate_github(
+            "读取通知设置",
+            move |context| github::github_get_repo_subscription(context, name),
+            move |current| {
+                self.present(move |app| subscription(app, full_name.clone(), current.mode));
+            },
+        );
     }
-    widget(NativeMarkdown::parse(source))
-        .on(move |event: &nana_ui::runtime::RichTextEvent| {
-            if let nana_ui::runtime::RichTextEvent::LinkActivated(url) = event {
-                app.open_url(url.to_string());
-            }
-        })
-        .into_any()
 }
 
-/// 讨论时间线:有正文的是评论,其余压成一行。
-fn timeline(
+fn subscription(
     app: App,
-    items: &[lilia_github_contracts::workspace::GitHubDiscussionTimelineItem],
-) -> Vec<AnyView> {
-    items
-        .iter()
-        .filter(|item| item.kind != "body")
-        .filter_map(|item| {
-            let actor = item.actor.clone().unwrap_or_else(|| "有人".to_owned());
-            let time = crate::format::relative_github_time(&item.created_at);
-            let state = match item.state.as_deref() {
-                Some("APPROVED") => "批准了改动",
-                Some("CHANGES_REQUESTED") => "要求修改",
-                Some("DISMISSED") => "的审查已撤销",
-                _ => "",
-            };
-            let place = match (&item.path, item.line.or(item.original_line)) {
-                (Some(path), Some(line)) => format!("{path}:{line}"),
-                (Some(path), None) => path.clone(),
-                _ => String::new(),
-            };
-            match item.body.as_deref().filter(|body| !body.trim().is_empty()) {
-                Some(body) => Some(
-                    column()
-                        .gap(6)
-                        .children((
-                            kit::facts([format!("{actor}{state}"), place, time]),
-                            markdown(app, body),
-                        ))
-                        .into_any(),
-                ),
-                None => {
-                    let text = item
-                        .title
-                        .clone()
-                        .or_else(|| (!state.is_empty()).then(|| state.to_owned()))
-                        .or_else(|| {
-                            item.event
-                                .as_deref()
-                                .and_then(event_text)
-                                .map(str::to_owned)
-                        })?;
-                    Some(kit::facts([format!("{actor} {text}"), time]).into_any())
+    full_name: String,
+    current: GitHubRepositorySubscriptionMode,
+) -> impl IntoView {
+    use GitHubRepositorySubscriptionMode as Mode;
+    let mode = signal(current);
+    let choice = move |value: Mode, label: &'static str| {
+        segmented_option(label)
+            .selected(move || mode.get() == value)
+            .on_select(move || mode.set(value))
+    };
+    dialogs::form(
+        app,
+        "通知设置",
+        column().gap(12).children((
+            segmented().children((
+                choice(Mode::Participating, "与我有关"),
+                choice(Mode::Watching, "全部动态"),
+                choice(Mode::Ignored, "忽略"),
+            )),
+            kit::paragraph(move || {
+                match mode.get() {
+                    Mode::Participating => "只在参与或被提到时通知",
+                    Mode::Watching => "仓库的所有动态都会通知",
+                    Mode::Ignored => "不接收任何通知",
                 }
-            }
-        })
-        .collect()
-}
-
-fn event_text(event: &str) -> Option<&'static str> {
-    Some(match event {
-        "closed" => "关闭了它",
-        "reopened" => "重新打开了它",
-        "merged" => "合并了它",
-        "labeled" => "添加了标签",
-        "unlabeled" => "移除了标签",
-        "assigned" => "调整了负责人",
-        "unassigned" => "移除了负责人",
-        "review_requested" => "请求了审查",
-        "ready_for_review" => "标记为可审查",
-        "convert_to_draft" => "转为草稿",
-        "renamed" => "修改了标题",
-        "referenced" | "cross-referenced" => "引用了它",
-        "head_ref_force_pushed" => "强制推送了分支",
-        "head_ref_deleted" => "删除了来源分支",
-        _ => return None,
-    })
-}
-
-/// 回复框。发送成功后清空,失败时草稿保留。
-fn reply(app: App, full_name: String, number: u64) -> impl IntoView {
-    let draft = nana_ui::runtime::view::signal(String::new());
-    column().gap(8).children((
-        nana_ui::runtime::view::text_area()
-            .label(Some(Arc::from("回复")))
-            .placeholder("写下回复")
-            .height(kit::px(88.0))
-            .model(draft),
-        kit::line().children((
-            kit::spacer(),
-            kit::action("发送", icons::SEND)
-                .disabled(move || {
-                    draft.with(|draft| draft.trim().is_empty()) || app.busy.with(Option::is_some)
-                })
-                .on(move |_: &Activate| {
-                    let full_name = full_name.clone();
-                    let body = draft.get_untracked().trim().to_owned();
-                    app.operate_github(
-                        "回复",
-                        move |context| {
-                            backend::conversations::github_create_issue_comment(
-                                context,
-                                full_name,
-                                number,
-                                lilia_github_contracts::workspace::GitHubIssueCommentRequest {
-                                    body,
-                                },
-                            )
-                        },
-                        move |_| draft.set(String::new()),
-                    );
-                }),
+                .to_owned()
+            }),
         )),
-    ))
+        "保存",
+        move || mode.get() != current,
+        move || {
+            let full_name = full_name.clone();
+            let mode = mode.get_untracked();
+            app.operate_github(
+                "保存通知设置",
+                move |context| github::github_update_repo_subscription(context, full_name, mode),
+                move |_| app.overlay.set(None),
+            );
+        },
+    )
 }

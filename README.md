@@ -186,7 +186,7 @@ If `yarn --version` does not report `4.17.1`, run commands through Corepack expl
 
 ### Native desktop app (preview)
 
-`desktop/` contains the native NanaUI rewrite. It uses the same backend crates, settings, and stored credentials as the Tauri app, so do not run both at once. It is not packaged yet; see the [migration notes](docs/design/native-desktop-migration.md) for the feature comparison and cut-over conditions.
+`desktop/` contains the native NanaUI rewrite. It uses the same backend crates, settings, and stored credentials as the Tauri app, so do not run both at once. The release workflow adds its installer to the same draft release; see the [migration notes](docs/design/native-desktop-migration.md) for the feature comparison and cut-over conditions.
 
 ```bash
 cd desktop

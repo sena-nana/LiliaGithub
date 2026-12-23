@@ -9,6 +9,7 @@ use nana_ui::runtime::StatusTone;
 use nana_ui::runtime::view::{IntoView, computed, resource, signal};
 
 use super::super::kit::{self, Loaded, Record, loaded};
+use super::conversation::{self, Editable};
 use crate::format::relative_github_time;
 use crate::state::{App, Overlay};
 
@@ -57,7 +58,7 @@ pub fn view(app: App, full_name: String) -> impl IntoView {
         status: kit::list_status(list),
         retry: Box::new(move || list.refetch()),
         filter: kit::state_filter(state, &[("open", "开放"), ("closed", "已关闭")]).into_any(),
-        create: Some(("新建 Issue", Overlay::NewIssue)),
+        create: Some(kit::Create::overlay("新建 Issue", Overlay::NewIssue)),
         empty: (icons::CIRCLE_DOT, "没有 Issue"),
         detail: Box::new(move |key| {
             key.parse().map_or_else(
@@ -113,6 +114,23 @@ fn detail(app: App, full_name: String, number: u64) -> impl IntoView {
             kit::bar().children((
                 kit::heading(issue.title.clone()),
                 kit::spacer(),
+                kit::action("编辑", icons::PENCIL).on_activate({
+                    let full_name = full_name.clone();
+                    let editable = Editable {
+                        is_pull: false,
+                        number,
+                        title: issue.title.clone(),
+                        body: issue.body.clone().unwrap_or_default(),
+                        labels: issue.labels.clone(),
+                        assignees: issue.assignees.clone(),
+                    };
+                    move || {
+                        let (full_name, editable) = (full_name.clone(), editable.clone());
+                        app.present(move |app| {
+                            conversation::edit(app, full_name.clone(), editable.clone())
+                        });
+                    }
+                }),
                 kit::action("在 GitHub 查看", icons::EXTERNAL_LINK)
                     .on_activate(move || app.open_url(url.clone())),
                 kit::action(
@@ -158,9 +176,9 @@ fn detail(app: App, full_name: String, number: u64) -> impl IntoView {
                             .then(|| format!("负责人 {}", issue.assignees.join("、"))),
                     ),
                 ),
-                super::markdown(app, issue.body.as_deref().unwrap_or_default()),
-                super::timeline(app, &discussion.timeline),
-                super::reply(app, full_name.clone(), number),
+                conversation::markdown(app, issue.body.as_deref().unwrap_or_default()),
+                conversation::timeline(app, &full_name, &discussion.timeline),
+                conversation::reply(app, full_name.clone(), number),
             )),
         ))
     })

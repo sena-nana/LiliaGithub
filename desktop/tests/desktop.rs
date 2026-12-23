@@ -618,6 +618,119 @@ fn the_palette_a_project_run_and_a_stash_work_from_the_window() {
     screen.shot("44-file");
 }
 
+#[test]
+fn branches_history_files_and_groups_are_managed_from_their_menus() {
+    let _guard = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let sandbox = Sandbox::new("manage");
+    let work = sandbox.repository("aurora");
+    git(&work, &["checkout", "-q", "-b", "topic"]);
+    std::fs::write(work.join("topic.txt"), "专题\n").unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-qm", "专题改动"]);
+    git(&work, &["checkout", "-q", "main"]);
+    std::fs::write(work.join("main.txt"), "主线\n").unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-qm", "主线改动"]);
+    git(&work, &["checkout", "-q", "topic"]);
+    std::fs::write(work.join("cache.log"), "临时\n").unwrap();
+    let Some(mut screen) = Screen::open(&sandbox) else {
+        return;
+    };
+    let idle = |app: App| app.overlay.with_untracked(Option::is_none);
+
+    // 当前分支排在最前;第一个「更多操作」是仓库自己的。
+    screen.open_repo("aurora", Tab::Branches);
+    screen.press_nth("更多操作", 1);
+    screen.press("重命名…");
+    screen.fill("名称", "feature");
+    screen.press("重命名");
+    screen.finish("重命名分支", idle);
+    assert_eq!(git(&work, &["branch", "--show-current"]), "feature");
+    screen.press_nth("更多操作", 1);
+    screen.press("设置上游…");
+    screen.shot("30-upstream");
+    screen.press("远端分支");
+    // 第一个是对话框后面的分支列表。
+    screen.press_nth("origin/main", 1);
+    screen.press("保存");
+    screen.finish("设置上游", idle);
+    assert_eq!(
+        git(&work, &["rev-parse", "--abbrev-ref", "feature@{upstream}"]),
+        "origin/main"
+    );
+
+    // 有未提交的改动时先说明,再暂存、变基、恢复。
+    screen.press_nth("更多操作", 2);
+    screen.shot("31-branch-menu");
+    screen.press("把当前分支变基到这里");
+    screen.press("暂存并变基");
+    screen.finish("变基", |_| true);
+    assert_eq!(
+        git(&work, &["log", "-3", "--format=%s"]),
+        "专题改动\n主线改动\n初始提交"
+    );
+    assert!(work.join("cache.log").exists());
+
+    screen.press("改动 1");
+    screen.press("加入 .gitignore");
+    screen.finish("忽略", |_| true);
+    assert_eq!(
+        git(&work, &["status", "--porcelain", "-uall"]),
+        "?? .gitignore"
+    );
+
+    screen.press("历史");
+    screen.press("主线改动");
+    screen.press_nth("更多操作", 1);
+    screen.press("重置到这里,保留改动");
+    screen.press("重置");
+    screen.finish("重置", |_| true);
+    assert_eq!(git(&work, &["log", "-1", "--format=%s"]), "主线改动");
+    assert!(work.join("topic.txt").exists());
+
+    screen.press("文件");
+    screen.press("topic.txt");
+    screen.press_nth("更多操作", 1);
+    screen.press("删除文件");
+    screen.press("删除");
+    screen.finish("删除文件", |_| true);
+    assert!(!work.join("topic.txt").exists());
+
+    screen.press("运行");
+    screen.fill("启动命令", "echo 完成");
+    screen.press("启动");
+    screen.see("已结束");
+    screen.fill("启动命令", "");
+    screen.press("运行历史");
+    screen.shot("32-launch-history");
+    screen.press("echo 完成");
+    screen.see("echo 完成");
+
+    screen.press("全部仓库");
+    screen.app().choose_group(
+        screen
+            .app()
+            .repos
+            .with_untracked(|repos| repos[0].id.clone()),
+    );
+    screen.fill("新建分组", "服务");
+    screen.shot("33-group");
+    screen.press("移动");
+    screen.finish("移到分组", idle);
+    screen.shot("34-grouped");
+    assert_eq!(
+        screen.app().settings.with_untracked(|settings| {
+            settings
+                .repo_groups
+                .iter()
+                .map(|group| (group.name.clone(), group.repo_ids.len()))
+                .collect::<Vec<_>>()
+        }),
+        [("服务".to_owned(), 1)]
+    );
+    screen.see("服务");
+}
+
 /// 由 `tests/github/run.sh` 在本地假 GitHub 和临时密钥环上运行。
 #[test]
 #[ignore = "用 tests/github/run.sh 运行"]
@@ -643,6 +756,20 @@ fn signing_in_opens_the_github_pages_and_their_actions_take_effect() {
             "https://github.com/acme/aurora.git",
         ],
     );
+    // 新建到 GitHub 的仓库从本地目录克隆。
+    sandbox.repository("nova");
+    std::fs::remove_dir_all(sandbox.path("code").join("nova")).unwrap();
+    let redirect = sandbox.path("gitconfig");
+    std::fs::write(
+        &redirect,
+        format!(
+            "[url \"{}\"]\n\tinsteadOf = https://github.com/lilia/nova.git\n",
+            sandbox.path("nova.git").display()
+        ),
+    )
+    .unwrap();
+    // SAFETY: 用例由 SERIAL 串行,此时没有其他线程读取环境变量。
+    unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", &redirect) };
     let Some(mut screen) = Screen::open(&sandbox) else {
         return;
     };
@@ -672,10 +799,52 @@ fn signing_in_opens_the_github_pages_and_their_actions_take_effect() {
     screen.press("发送");
     screen.finish("回复", |_| true);
     screen.see("下个版本处理");
+    // 第一个是仓库自己的菜单。
+    screen.press_nth("更多操作", 1);
+    screen.press("编辑…");
+    screen.fill("内容", "下个版本修复");
+    screen.press("保存");
+    screen.finish("编辑评论", |app| {
+        app.overlay.with_untracked(Option::is_none)
+    });
+    screen.see("下个版本修复");
+    screen.press("编辑");
+    screen.see("性能");
+    screen.press("性能");
+    screen.shot("59-edit-issue");
+    screen.press("保存");
+    screen.finish("编辑 Issue", |app| {
+        app.overlay.with_untracked(Option::is_none)
+    });
+    screen.see("bug、性能");
     // 第一个「关闭」是窗口按钮。
     screen.press_nth("关闭", 1);
     screen.finish("关闭 Issue", |_| true);
     screen.gone("首次同步明显偏慢");
+
+    // 自己的评论可以改,别人的不行。
+    screen.press("Discussions");
+    screen.see("可以配置系统代理。");
+    screen.shot("60-discussion");
+    screen.press("采纳为答案");
+    screen.finish("采纳答案", |_| true);
+    screen.see("取消采纳");
+    screen.press("1 条回复");
+    screen.see("试过了,可行。");
+    screen.fill("回复这条评论", "写进文档");
+    screen.press("发送");
+    screen.finish("回复评论", |_| true);
+    screen.see("写进文档");
+    screen.press("发起讨论");
+    screen.fill("标题", "发布节奏");
+    screen.fill("内容", "多久发布一次?");
+    screen.shot("61-new-discussion");
+    screen.press("发布");
+    screen.finish("发起讨论", |_| true);
+    screen.see("多久发布一次?");
+    screen.press_nth("关闭", 1);
+    screen.finish("关闭讨论", |_| true);
+    screen.see("重新打开");
 
     screen.press("Pull Requests");
     screen.see("减少不必要的拉取");
@@ -686,16 +855,91 @@ fn signing_in_opens_the_github_pages_and_their_actions_take_effect() {
     screen.press_nth("文件", 1);
     screen.see("remote_changed()");
     screen.shot("56-pull-files");
+    screen.press("回复");
+    screen.fill("内容", "离线时直接返回");
+    screen.press("发送");
+    screen.finish("回复讨论", |app| {
+        app.overlay.with_untracked(Option::is_none)
+    });
+    screen.see("离线时直接返回");
+    screen.press_nth("评论", 1);
+    screen.see("src/sync.rs:");
+    screen.fill("内容", "这一行需要测试");
+    screen.shot("62-line-comment");
+    screen.press("发送");
+    screen.finish("逐行评论", |app| {
+        app.overlay.with_untracked(Option::is_none)
+    });
+    screen.see("这一行需要测试");
+    screen.shot("63-threads");
     screen.press("压缩合并");
     screen.press("合并");
     screen.finish("合并", |_| true);
     screen.see("没有 Pull Request");
 
     screen.press("Actions");
+    screen.press("新增更新日志");
     screen.see("test sync::remote_changed");
     screen.shot("57-actions");
+    screen.press("流程图");
+    screen.shot("64-graph");
+    screen.press("产物");
+    screen.press("report/summary.md");
+    screen.see("12 项通过");
+    screen.shot("65-artifact");
+    screen.press("附加到草稿 Release…");
+    screen.see("v1.1.0");
+    screen.press("上传");
+    screen.finish("附加产物", |app| {
+        app.overlay.with_untracked(Option::is_none)
+    });
+    screen.press("任务");
+    screen.press("重跑这个任务");
+    screen.finish("重跑任务", |_| true);
 
     screen.press("Releases");
     screen.see("aurora-setup.exe");
+    screen.press("1.1");
+    screen.see("summary.md");
+    screen.press("1.0");
+    let notes = sandbox.path("校验和.txt");
+    std::fs::write(&notes, "abc\n").unwrap();
+    screen
+        .host
+        .set_file_dialog(HeadlessFileDialog::Select(vec![notes]));
+    screen.press("上传附件");
+    screen.finish("上传附件", |_| true);
+    screen.see("校验和.txt");
+    screen.press("编辑");
+    screen.fill("标题", "1.0 正式版");
+    screen.fill("说明", "");
+    screen.press("保存");
+    screen.finish("编辑 Release", |app| {
+        app.overlay.with_untracked(Option::is_none)
+    });
+    screen.see("1.0 正式版");
+    screen.gone("新的同步流程");
     screen.shot("58-release");
+
+    screen.press("全部仓库");
+    screen.press("关注");
+    screen.see("acme/borealis");
+    screen.press("acme/borealis");
+    screen.press("文件");
+    screen.press("README.md");
+    screen.see("远端说明");
+    screen.shot("66-remote-files");
+
+    // 新建后立即克隆并打开。
+    screen.press("全部仓库");
+    screen.press("添加仓库");
+    screen.press("新建到 GitHub");
+    screen.see("许可证");
+    screen.fill("仓库名称", "nova");
+    screen.shot("67-create");
+    screen.press("添加");
+    screen.wait("新仓库", |app| {
+        app.summary_untracked()
+            .is_some_and(|summary| summary.name == "nova")
+    });
 }
