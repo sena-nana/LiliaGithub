@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use lilia_github_desktop::program::Desktop;
-use lilia_github_desktop::tray;
+use lilia_github_desktop::{host, tray};
 use nana_ui::{
     DiagnosticsConfig, HostedRunError, NanaApplication, RuntimeApplication, WindowDescriptor,
 };
@@ -14,12 +14,16 @@ fn main() -> Result<(), HostedRunError> {
         vendor: "Lilia",
     );
     tray::enable();
-    NanaApplication::builder(identity)
-        .diagnostics(DiagnosticsConfig::default())
-        .run::<RuntimeApplication<Desktop>>(
-            WindowDescriptor::new("Lilia GitHub")
-                .initial_size(1240.0, 820.0)
-                .minimum_size(960.0, 600.0)
-                .persist_key("main"),
-        )
+    let mut application =
+        NanaApplication::builder(identity).diagnostics(DiagnosticsConfig::default());
+    // 同一份数据只由一个进程读写;再次启动时唤回已在运行(可能藏在托盘里)的窗口。
+    if let Some(directory) = host::data_directory() {
+        application = application.single_instance_in(directory);
+    }
+    application.run::<RuntimeApplication<Desktop>>(
+        WindowDescriptor::new("Lilia GitHub")
+            .initial_size(1240.0, 820.0)
+            .minimum_size(960.0, 600.0)
+            .persist_key("main"),
+    )
 }
