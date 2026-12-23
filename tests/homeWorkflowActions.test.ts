@@ -177,7 +177,8 @@ function workflowRun(id: number, status: string, conclusion: string | null): Git
     branch: "main",
     event: "push",
     htmlUrl: `https://github.com/${repoFullName}/actions/runs/${id}`,
-    createdAt: "2026-07-18T12:00:00Z",
+    // 重跑只在 30 天内可用，写死日期会过期。
+    createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
     updatedAt: "2026-07-18T12:05:00Z",
     runAttempt: 1,
   };
