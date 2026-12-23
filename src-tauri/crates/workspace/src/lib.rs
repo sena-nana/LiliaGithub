@@ -1,5 +1,6 @@
 pub mod runtime;
 pub mod task_runtime;
+#[cfg(feature = "tauri-commands")]
 pub mod tauri_commands;
 pub mod workspace;
 

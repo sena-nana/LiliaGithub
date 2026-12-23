@@ -12,7 +12,7 @@ mod lilia_code_handoff;
 pub(crate) mod operations;
 mod path_relocation;
 pub(crate) mod readme;
-pub(crate) mod refresh;
+pub mod refresh;
 pub(crate) mod repo_guard;
 pub mod repos;
 pub mod settings;

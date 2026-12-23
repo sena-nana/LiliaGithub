@@ -1,0 +1,29 @@
+# 原生端安装包。由 `nana-packager package` 读取,应用标识须与 src/main.rs 一致。
+schema_version = 1
+
+[application]
+id = "dev.lilia.github"
+name = "Lilia GitHub"
+version = "1.0.0"
+vendor = "Lilia"
+
+[executable]
+file_name = "lilia-github"
+
+[distribution]
+backend = "installer"
+
+[distribution.installer]
+formats = ["nsis", "deb"]
+summary = "本地 Git 与 GitHub 协作工作台"
+homepage = "https://github.com/sena-nana/LiliaGithub"
+linux_package = "lilia-github"
+categories = ["Development", "RevisionControl"]
+icon_png = "../src-tauri/icons/128x128@2x.png"
+
+[platform.windows]
+timestamp_url = "http://timestamp.digicert.com"
+
+# 没有配置证书时跳过签名,安装包仍会生成。
+[signing]
+platform = ["windows-authenticode"]

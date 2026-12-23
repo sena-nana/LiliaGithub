@@ -701,7 +701,7 @@ pub struct GitHubContributionResult {
     pub meta: GitHubContributionMeta,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubRepoSummary {
     pub id: u64,
@@ -1215,6 +1215,9 @@ pub struct RepoChange {
     pub untracked: bool,
     pub conflicted: bool,
     pub diff: String,
+    /// 文件既有已暂存又有未暂存的改动时,未暂存的那一份;`diff` 是已暂存的那一份。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unstaged_diff: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2396,7 +2399,7 @@ pub struct GitHubCreateIssueRequest {
     pub assignees: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubUpdateIssueRequest {
     #[serde(default)]

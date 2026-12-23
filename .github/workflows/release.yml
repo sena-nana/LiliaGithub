@@ -179,3 +179,103 @@ jobs:
       - name: Show sccache stats
         shell: pwsh
         run: "& $env:SCCACHE_PATH --show-stats"
+
+  publish-native-windows:
+    name: Publish native Windows installer
+    # 草稿 Release 由 publish-windows 创建,这里只往里添加安装包。
+    needs: publish-windows
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+
+    steps:
+      - name: Resolve ref
+        id: release_ref
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}"
+            $ref = "${{ inputs.ref }}"
+          } else {
+            $ref = $tag
+          }
+          if (-not $ref) {
+            $ref = $tag
+          }
+          if (-not $tag) {
+            throw "Release tag is required."
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          if ($ref) {
+            "ref=$ref" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.release_ref.outputs.ref || github.ref }}
+
+      - name: Set up Rust
+        working-directory: desktop
+        run: rustup show
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+
+      - name: Install packaging tools
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "NSIS installation failed." }
+          "NANA_MAKENSIS=${env:ProgramFiles(x86)}\NSIS\makensis.exe" >> $env:GITHUB_ENV
+          # 打包工具与界面框架使用同一版本。
+          $rev = [regex]::Match((Get-Content Cargo.toml -Raw), 'NanaUI\.git", rev = "([0-9a-f]{40})"').Groups[1].Value
+          if (-not $rev) { throw "NanaUI revision not found in desktop/Cargo.toml." }
+          cargo install --locked --git https://github.com/sena-nana/NanaUI.git --rev $rev nana-packager
+          if ($LASTEXITCODE -ne 0) { throw "nana-packager installation failed." }
+
+      - name: Import Windows signing certificate
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERTIFICATE -or -not $env:WINDOWS_CERTIFICATE_PASSWORD) {
+            Write-Host "WINDOWS_SIGNING_CERTIFICATE secrets are not fully configured; skip certificate import."
+            exit 0
+          }
+          $certPath = Join-Path $env:RUNNER_TEMP "liliagithub-code-signing.pfx"
+          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $password = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          Import-PfxCertificate -FilePath $certPath -CertStoreLocation Cert:\CurrentUser\My -Password $password | Out-Null
+
+      - name: Build and package
+        shell: pwsh
+        working-directory: desktop
+        env:
+          NANA_AUTHENTICODE_CERT_SHA1: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+        run: |
+          if ($env:NANA_AUTHENTICODE_CERT_SHA1) {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+            if (-not $signtool) { throw "signtool.exe was not found." }
+            $env:NANA_SIGNTOOL = $signtool.FullName
+          }
+          cargo build --locked --profile dist
+          if ($LASTEXITCODE -ne 0) { throw "Build failed." }
+          nana-packager package --config nana-package.toml --exe target/dist/lilia-github.exe --out target/package
+          if ($LASTEXITCODE -ne 0) { throw "Packaging failed." }
+
+      - name: Upload to release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $installers = Get-ChildItem desktop/target/package/installer -Filter *.exe
+          if (-not $installers) { throw "No installer was produced." }
+          gh release upload "${{ steps.release_ref.outputs.tag }}" $installers.FullName --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Upload failed." }

@@ -10019,8 +10019,12 @@ pub async fn github_update_release(
                 "target_commitish",
                 request.target_commitish,
             );
-            insert_optional_release_string(&mut payload, "name", request.name);
-            insert_optional_release_string(&mut payload, "body", request.body);
+            // 标题与说明可以清空,空字符串要照实发送。
+            for (key, value) in [("name", request.name), ("body", request.body)] {
+                if let Some(value) = value {
+                    payload.insert(key.to_string(), value.trim().into());
+                }
+            }
             insert_optional_release_bool(&mut payload, "draft", request.draft);
             insert_optional_release_bool(&mut payload, "prerelease", request.prerelease);
             insert_optional_release_string(&mut payload, "make_latest", request.make_latest);
