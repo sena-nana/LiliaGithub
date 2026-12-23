@@ -3,6 +3,20 @@ name = "lilia_github_workspace"
 version = "1.0.0"
 edition = "2021"
 
+[features]
+default = ["tauri-commands"]
+# WebView 壳的 IPC 适配层。NanaUI 桌面端关闭它,后端就不再依赖 Tauri。
+tauri-commands = [
+  "dep:tauri",
+  "dep:tauri-plugin-dialog",
+  "dep:tauri-plugin-opener",
+  "dep:tauri-plugin-store",
+]
+
+[[example]]
+name = "workspace_command_manifest"
+required-features = ["tauri-commands"]
+
 [dependencies]
 base64 = "0.23"
 dunce = "1"
@@ -16,10 +30,10 @@ notify = "8.2"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "query", "rustls", "system-proxy"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-opener = "2"
-tauri-plugin-store = "2"
+tauri = { version = "2", optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+tauri-plugin-store = { version = "2", optional = true }
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "sync"] }
 zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 

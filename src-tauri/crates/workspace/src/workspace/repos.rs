@@ -4301,6 +4301,12 @@ fn repo_changes_from_entries(path: &Path, entries: Vec<RepoStatusEntry>) -> Vec<
             } else {
                 git_command_lossy(path, &["diff", "--", &file_path]).unwrap_or_default()
             };
+            // 只暂存了一部分的文件,两份差异都要给出。
+            let unstaged_diff = if staged && unstaged && !conflicted {
+                git_command_lossy(path, &["diff", "--", &file_path]).unwrap_or_default()
+            } else {
+                String::new()
+            };
             RepoChange {
                 path: file_path,
                 old_path,
@@ -4311,6 +4317,7 @@ fn repo_changes_from_entries(path: &Path, entries: Vec<RepoStatusEntry>) -> Vec<
                 untracked,
                 conflicted,
                 diff,
+                unstaged_diff,
             }
         })
         .collect()

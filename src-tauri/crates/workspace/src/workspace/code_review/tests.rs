@@ -4,7 +4,10 @@ use lilia_github_contracts::code_review::{
 };
 use serde_json::json;
 
-use super::graphql::{GraphQlPageInfo, ReviewCommentPagination, MAX_REVIEW_THREAD_COMMENT_PAGES};
+use super::graphql::{
+    GraphQlPageInfo, ReviewCommentPagination, ReviewThreadConnection,
+    MAX_REVIEW_THREAD_COMMENT_PAGES,
+};
 use super::mapping::{
     branch_protection_summary, changed_file_from_response, ChangedFileResponse,
     MAX_INLINE_PATCH_BYTES,
@@ -162,4 +165,29 @@ fn review_comment_pagination_stops_at_the_page_budget_and_rejects_bad_cursors() 
             end_cursor: None,
         })
         .is_err());
+}
+
+#[test]
+fn review_threads_with_comments_parse_from_the_github_response() {
+    let page_info = json!({ "hasNextPage": false, "endCursor": null });
+    let threads: ReviewThreadConnection = serde_json::from_value(json!({
+        "pageInfo": page_info,
+        "nodes": [{
+            "id": "T1",
+            "isResolved": false,
+            "path": "src/lib.rs",
+            "comments": {
+                "pageInfo": page_info,
+                "nodes": [{
+                    "id": "C1",
+                    "body": "意见",
+                    "createdAt": "2026-01-01T00:00:00Z",
+                    "updatedAt": "2026-01-01T00:00:00Z",
+                    "url": "https://github.com/example/repo"
+                }]
+            }
+        }]
+    }))
+    .expect("GitHub 的响应应能解析");
+    assert_eq!(threads.nodes.len(), 1);
 }

@@ -149,6 +149,7 @@ LiliaGithub/
 │   ├── icons/
 │   ├── src/                    # IPC 命令和桌面集成
 │   └── tauri.conf.json
+├── desktop/                    # NanaUI 原生桌面端(独立 workspace 与工具链)
 ├── tests/                      # Vitest 测试
 ├── package.json
 └── yarn.lock
@@ -182,6 +183,16 @@ yarn docs:preview
 ```
 
 如果 `yarn --version` 不是 `4.17.1`，请显式通过 Corepack 运行命令，例如 `corepack yarn install` 和 `corepack yarn dev`。
+
+### 原生桌面端(预览)
+
+`desktop/` 是用 NanaUI 重写的原生界面,与 Tauri 应用共用后端 crate、设置和已保存的凭据,请不要同时运行两者。它还没有安装包;功能对照与切换条件见[迁移说明](docs/design/native-desktop-migration.md)。
+
+```bash
+cd desktop
+cargo run
+cargo test
+```
 
 ## 首发发布打包
 

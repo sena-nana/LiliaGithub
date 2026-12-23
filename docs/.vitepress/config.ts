@@ -20,7 +20,10 @@ export default defineConfig({
       },
       {
         text: "设计",
-        items: [{ text: "Agent Debug Harness", link: "/design/agent-debug-harness" }],
+        items: [
+          { text: "整体检查与 NanaUI 迁移", link: "/design/native-desktop-migration" },
+          { text: "Agent Debug Harness", link: "/design/agent-debug-harness" },
+        ],
       },
     ],
     socialLinks: [],

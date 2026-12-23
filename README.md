@@ -149,6 +149,7 @@ LiliaGithub/
 │   ├── icons/
 │   ├── src/                    # IPC commands and desktop integration
 │   └── tauri.conf.json
+├── desktop/                    # Native NanaUI desktop app (own workspace and toolchain)
 ├── tests/                      # Vitest coverage
 ├── package.json
 └── yarn.lock
@@ -182,6 +183,16 @@ yarn docs:preview
 ```
 
 If `yarn --version` does not report `4.17.1`, run commands through Corepack explicitly, for example `corepack yarn install` and `corepack yarn dev`.
+
+### Native desktop app (preview)
+
+`desktop/` contains the native NanaUI rewrite. It uses the same backend crates, settings, and stored credentials as the Tauri app, so do not run both at once. It is not packaged yet; see the [migration notes](docs/design/native-desktop-migration.md) for the feature comparison and cut-over conditions.
+
+```bash
+cd desktop
+cargo run
+cargo test
+```
 
 ## First Release Packaging
 

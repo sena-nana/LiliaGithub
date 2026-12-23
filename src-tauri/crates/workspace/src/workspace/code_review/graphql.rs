@@ -165,6 +165,7 @@ pub(super) struct ReviewThreadNode {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ReviewCommentConnection {
     #[serde(default)]
     nodes: Vec<Option<ReviewCommentNode>>,

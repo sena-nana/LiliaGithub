@@ -52,6 +52,63 @@ jobs:
         shell: pwsh
         run: "& $env:SCCACHE_PATH --show-stats"
 
+  verify-native-desktop:
+    name: Verify native desktop
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus gnome-keyring libdbus-1-dev libwayland-dev libxkbcommon-dev mesa-vulkan-drivers pkg-config
+
+      - name: Set up Rust
+        working-directory: desktop
+        run: rustup show
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+
+      - name: Test
+        working-directory: desktop
+        run: cargo test --locked
+
+      - name: Test GitHub flows
+        working-directory: desktop
+        run: tests/github/run.sh
+
+  build-native-desktop:
+    name: Build native desktop (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Rust
+        working-directory: desktop
+        run: rustup show
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+
+      - name: Build
+        working-directory: desktop
+        run: cargo build --locked
+
   build-docs:
     name: Build docs
     runs-on: ubuntu-latest

@@ -29,6 +29,13 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely.
 - 新增或修复通用组件、主题、菜单、shell、设置页、公共样式、Agent debug 基础能力时,先改 LiliaUI,再更新 LiliaGithub 依赖或引用。
 - 不要在 LiliaGithub 重新复制 LiliaUI 已公开的通用组件、composable、directive 或 CSS 基座。
 
+### 原生桌面端
+
+- `desktop/` 是 NanaUI 原生端,新的界面功能优先在这里实现;`src/` 与 IPC 层只做维护,直到满足 `docs/design/native-desktop-migration.md` 的切换条件。
+- 业务能力写在 `src-tauri/crates/workspace` 与契约 crate,原生端直接调用,不经过 Tauri 命令,不复制类型。
+- 通用控件、主题与窗口能力属于 NanaUI,缺少时先改 NanaUI,再更新 `desktop/Cargo.toml` 的 rev,并同步 `desktop/Cargo.lock`。
+- 修改 `desktop/` 后在该目录运行 `cargo test`;涉及 GitHub 流程时再运行 `tests/github/run.sh`。
+
 ## 硬约束
 
 - 灵活运用子代理任务分派,并行化执行边界清晰的任务;主 Agent 负责整合、验证和收口。
