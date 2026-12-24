@@ -27,7 +27,6 @@ use crate::workspace::settings::{
 #[cfg(test)]
 use crate::workspace::settings::{prune_deleted_repo_settings, repo_path_from_id};
 use crate::workspace::shared::{compatible_path_text, configure_background_command, now_millis};
-use lilia_github_git::GitCommandError;
 use lilia_github_contracts::workspace::{
     BranchSummary, CommitDetail, CommitDiffHunk, CommitDiffLine, CommitFileChange, CommitSummary,
     LanguageStat, RepoChange, RepoCommitResult, RepoConflictChoice, RepoConflictFile,
@@ -40,6 +39,7 @@ use lilia_github_contracts::workspace::{
     WorkspaceCloneTarget, WorkspaceCreateLocalRepoRequest, WorkspaceRepositoryBinding,
     WorkspaceSettings,
 };
+use lilia_github_git::GitCommandError;
 
 pub(super) async fn run_repo_blocking<T, F>(
     app: AppHandle,
@@ -1334,7 +1334,11 @@ fn git_failure_step(
 }
 
 fn optional_git_field(value: String) -> Option<String> {
-    if value.is_empty() { None } else { Some(value) }
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
 }
 
 pub(super) fn repo_uses_system_git(app: &AppHandle, path: &Path) -> Result<bool, String> {
@@ -5375,7 +5379,11 @@ pub(super) fn ensure_repo_has_no_conflicts(
     Ok(())
 }
 
-pub(super) fn run_fetch_remote(app: &AppHandle, path: &Path, remote: &str) -> Result<(), GitCommandError> {
+pub(super) fn run_fetch_remote(
+    app: &AppHandle,
+    path: &Path,
+    remote: &str,
+) -> Result<(), GitCommandError> {
     let auth = git_auth_for_repo(app, path).map_err(GitCommandError::from_message)?;
     lilia_github_git::run_fetch_remote(path, remote, auth.as_deref())
 }
@@ -5491,7 +5499,9 @@ fn run_multi_remote_fetch(
             target_branch: None,
             ..Default::default()
         },
-        Err(error) => git_failure_step(remote, "fetch", "error", error.message.clone(), None, error),
+        Err(error) => {
+            git_failure_step(remote, "fetch", "error", error.message.clone(), None, error)
+        }
     })
     .collect()
 }

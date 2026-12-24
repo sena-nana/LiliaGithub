@@ -87,8 +87,6 @@ impl GitCommandError {
     pub fn process_log(&self) -> String {
         if self.output.is_empty() {
             self.command.clone()
-        } else if self.command.is_empty() {
-            self.output.clone()
         } else if self.output.starts_with(&self.command) {
             self.output.clone()
         } else {
@@ -780,7 +778,10 @@ mod tests {
         )
         .with_mapped_message("无法访问 GitHub 仓库 example/repo：仓库不存在。");
 
-        assert_eq!(error.message, "无法访问 GitHub 仓库 example/repo：仓库不存在。");
+        assert_eq!(
+            error.message,
+            "无法访问 GitHub 仓库 example/repo：仓库不存在。"
+        );
         assert_eq!(error.command, "git fetch -- origin");
         assert!(error.output.contains("fatal: repository not found"));
         assert!(error.output.contains("exit 128"));
