@@ -6,6 +6,7 @@ use lilia_github_workspace::workspace::inbox as backend;
 use nana_ui::runtime::StatusTone;
 use nana_ui::runtime::view::spawn_local;
 
+use crate::dependencies::Batch;
 use crate::format::now_seconds;
 use crate::state::{App, RepoKey, Tab};
 
@@ -65,6 +66,30 @@ pub fn entries(items: Vec<InboxItem>, hidden: bool) -> Vec<Entry> {
             *entry = Entry::Single(Box::new(items.remove(0)));
         }
     }
+    entries
+}
+
+/// 批量合并开始后,清单里始终有「依赖更新」一行,可以回去看结果或停止。
+fn keep_batch(mut entries: Vec<Entry>, batch: &Batch) -> Vec<Entry> {
+    let mut items: Vec<_> = batch.rows.iter().map(|(item, _)| item.clone()).collect();
+    let Some(group) = items.first().map(|item| item.group) else {
+        return entries;
+    };
+    if entries
+        .iter()
+        .any(|entry| matches!(entry, Entry::Dependencies(_)) && entry.group() == group)
+    {
+        return entries;
+    }
+    // 只剩一个时会单独成行,并回来。
+    entries.retain(|entry| {
+        let rest = entry.items()[0].dependency_update && entry.group() == group;
+        if rest && !batch.holds(&entry.items()[0].id) {
+            items.push(entry.items()[0].clone());
+        }
+        !rest
+    });
+    entries.insert(0, Entry::Dependencies(items));
     entries
 }
 
@@ -186,8 +211,23 @@ impl App {
         })
     }
 
+    /// 清单里的条目。
+    pub fn listed(self) -> Vec<Entry> {
+        let entries = entries(self.inbox(), false);
+        self.batch.with(|batch| match batch {
+            Some(batch) => keep_batch(entries, batch),
+            None => entries,
+        })
+    }
+
     /// 忽略,或在 `delay` 秒后再提醒。
     pub fn hide_entry(self, entry: &Entry, delay: Option<i64>) {
+        let finished = self
+            .batch
+            .with_untracked(|batch| batch.as_ref().is_some_and(|batch| !batch.running));
+        if finished && matches!(entry, Entry::Dependencies(_)) {
+            self.batch.set(None);
+        }
         let items = entry
             .items()
             .iter()
@@ -224,7 +264,7 @@ impl App {
             .with_untracked(|shown| shown.as_ref().map(Entry::key))?;
         Some(Handled {
             key,
-            before: entries(self.inbox(), false),
+            before: self.listed(),
         })
     }
 
@@ -235,7 +275,7 @@ impl App {
         let still_shown = self
             .inbox_shown
             .with_untracked(|shown| shown.as_ref().is_some_and(|shown| shown.key() == key));
-        let after = entries(self.inbox(), false);
+        let after = self.listed();
         if still_shown && !after.iter().any(|entry| holds(entry, &key)) {
             self.inbox_shown.set(next_after(&before, &after, &key));
         }
@@ -286,6 +326,7 @@ mod tests {
             },
             pull_request: None,
             dependency_update,
+            handoff: None,
             hidden: false,
         }
     }
@@ -375,5 +416,29 @@ mod tests {
         let updated = follow(Some(&opened), &group("旧"), &group("新"), &[]).unwrap();
         assert_eq!(updated.key(), "b");
         assert_eq!(updated.items()[0].reason, "新");
+    }
+
+    #[test]
+    fn a_batch_stays_in_the_list_until_it_is_left() {
+        use crate::dependencies::Progress;
+        let rows =
+            ["1", "2", "3"].map(|id| (item(id, InboxGroup::Action, true), Progress::Waiting));
+        let batch = Batch {
+            rows: rows.to_vec(),
+            running: true,
+            stopping: false,
+        };
+        let key = entries(rows.iter().map(|(item, _)| item.clone()).collect(), false)[0].key();
+        // 合并到只剩一个、或一个不剩时,仍是同一行。
+        for remaining in [&["3"][..], &["9"], &[]] {
+            let items = remaining
+                .iter()
+                .map(|id| item(id, InboxGroup::Action, true))
+                .chain([item("other", InboxGroup::Action, false)])
+                .collect();
+            let listed = keep_batch(entries(items, false), &batch);
+            assert_eq!(listed.len(), 2);
+            assert_eq!(listed[0].key(), key);
+        }
     }
 }

@@ -16,7 +16,9 @@ const REPLY_WINDOW: i64 = 30 * DAY;
 /// 推送后检查要过一会儿才出现,这段时间不能当作没有检查。
 const CHECKS_GRACE: i64 = 5 * 60;
 /// 交出后一直没有新提交时,事项回到清单里。
-pub(super) const HANDOFF_WINDOW: i64 = DAY;
+const HANDOFF_WINDOW: i64 = DAY;
+/// 交出后有了新提交的事项,在这段时间里写明是 LiliaCode 推送的。
+pub(super) const HANDOFF_RESULT_WINDOW: i64 = 3 * DAY;
 
 pub fn dirty_count(repo: &RepoSummary) -> usize {
     repo.staged_count + repo.unstaged_count + repo.untracked_count
@@ -76,20 +78,37 @@ fn remote_items(
             .iter()
             .filter(|handoff| {
                 handoff.repo_full_name.eq_ignore_ascii_case(&repo.full_name)
-                    && now - handoff.created_at < HANDOFF_WINDOW
+                    && now - handoff.created_at < HANDOFF_RESULT_WINDOW
             })
             .collect();
         items.extend(
             repo.runs
                 .iter()
                 .filter(|run| run.state != InboxRunState::Passed)
-                .map(|run| run_item(repo, run, &handoffs)),
+                .map(|run| run_item(repo, run, &handoffs, now)),
         );
         items.extend(repo.pull_requests.iter().filter_map(|pull| {
             let requested =
                 review_requests.contains(&(repo.full_name.to_ascii_lowercase(), pull.number));
-            let (group, action, reason) = classify_pull(repo, pull, requested, &handoffs, now)?;
-            Some(pull_item(&repo.full_name, pull, group, action, reason))
+            let handoff = handoffs
+                .iter()
+                .filter(|handoff| match handoff.pull_number {
+                    Some(number) => number == pull.number,
+                    None => handoff.branch == pull.head_branch,
+                })
+                .max_by_key(|handoff| handoff.created_at);
+            let pushed = handoff.filter(|handoff| pull.head_committed_at > handoff.created_at);
+            let working = pushed.is_none()
+                && handoff.is_some_and(|handoff| now - handoff.created_at < HANDOFF_WINDOW);
+            let (group, action, reason) = classify_pull(repo, pull, requested, working, now)?;
+            let mut item = pull_item(&repo.full_name, pull, group, action, reason);
+            if let Some(handoff) = pushed {
+                if group == InboxGroup::Action {
+                    item.reason = format!("LiliaCode 已推送,{}", item.reason);
+                }
+                item.handoff = Some((*handoff).clone());
+            }
+            Some(item)
         }));
         items.extend(
             repo.issues
@@ -142,7 +161,7 @@ fn classify_pull(
     repo: &InboxRepository,
     pull: &InboxPullRequest,
     review_requested: bool,
-    handoffs: &[&InboxHandoff],
+    handed_off: bool,
     now: i64,
 ) -> Option<(InboxGroup, InboxAction, String)> {
     use InboxGroup::{Action, Active};
@@ -163,13 +182,6 @@ fn classify_pull(
             (Action, InboxAction::Reply, reason)
         });
     }
-    let handed_off = handoffs.iter().any(|handoff| {
-        let same = match handoff.pull_number {
-            Some(number) => number == pull.number,
-            None => handoff.branch == pull.head_branch,
-        };
-        same && pull.head_committed_at <= handoff.created_at
-    });
     let checks = pull.checks;
     Some(if handed_off {
         (
@@ -229,12 +241,17 @@ fn classify_pull(
     })
 }
 
-fn run_item(repo: &InboxRepository, run: &InboxRun, handoffs: &[&InboxHandoff]) -> InboxItem {
+fn run_item(
+    repo: &InboxRepository,
+    run: &InboxRun,
+    handoffs: &[&InboxHandoff],
+    now: i64,
+) -> InboxItem {
     let branch = &repo.default_branch;
     let name = &run.workflow_name;
     let handed_off = handoffs
         .iter()
-        .any(|handoff| handoff.run_id == Some(run.id));
+        .any(|handoff| handoff.run_id == Some(run.id) && now - handoff.created_at < HANDOFF_WINDOW);
     let (group, action, title, reason) = if run.state == InboxRunState::Running {
         (
             InboxGroup::Active,
@@ -272,6 +289,7 @@ fn run_item(repo: &InboxRepository, run: &InboxRun, handoffs: &[&InboxHandoff]) 
         },
         pull_request: None,
         dependency_update: false,
+        handoff: None,
         hidden: false,
     }
 }
@@ -301,6 +319,7 @@ fn pull_item(
                 .iter()
                 .any(|name| pull.author.to_ascii_lowercase().starts_with(name)),
         pull_request: Some(pull.clone()),
+        handoff: None,
         hidden: false,
     }
 }
@@ -327,6 +346,7 @@ fn issue_item(
         },
         pull_request: None,
         dependency_update: false,
+        handoff: None,
         hidden: false,
     }
 }
@@ -351,6 +371,7 @@ fn local_items(repo: &RepoSummary) -> Vec<InboxItem> {
             },
             pull_request: None,
             dependency_update: false,
+            handoff: None,
             hidden: false,
         };
     if conflict_pending(repo) {
@@ -598,6 +619,8 @@ mod tests {
     fn a_handed_off_pull_request_returns_with_new_commits_or_after_a_day() {
         let mut state = InboxState::default();
         state.handoffs.push(InboxHandoff {
+            id: "h".into(),
+            head_sha: None,
             repo_full_name: "Me/App".into(),
             branch: "fix-1".into(),
             pull_number: None,
@@ -613,7 +636,14 @@ mod tests {
         let failure = Some((InboxGroup::Action, InboxAction::ViewFailure));
         let mut pushed = subject.clone();
         pushed.head_committed_at = NOW - 60;
-        assert_eq!(only(pushed, &state), failure);
+        assert_eq!(only(pushed.clone(), &state), failure);
+        // 有新提交时带着那次任务一起回来。
+        let result = |pull| {
+            let items = build(&[], Some(&remote(vec![pull])), &state, NOW);
+            items[0].handoff.as_ref().map(|handoff| handoff.id.clone())
+        };
+        assert_eq!(result(pushed), Some("h".to_owned()));
+        assert_eq!(result(subject.clone()), None);
         state.handoffs[0].created_at = NOW - HANDOFF_WINDOW;
         subject.head_committed_at = NOW - 2 * DAY;
         assert_eq!(only(subject, &state), failure);

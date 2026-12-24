@@ -54,6 +54,7 @@ pub fn view(app: App, full_name: String) -> impl IntoView {
     let query = signal(String::new());
     kit::master_detail(kit::MasterDetail {
         app,
+        review: None,
         items,
         query,
         status: kit::list_status(list),

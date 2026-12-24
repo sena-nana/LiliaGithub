@@ -1883,6 +1883,10 @@ fn test_github_pull_request(number: u64, state: &str) -> GitHubPullRequest {
         merged: false,
         mergeable: Some(true),
         mergeable_state: Some("clean".to_string()),
+        head_sha: None,
+        head_repo_full_name: None,
+        cross_repository: false,
+        changed_files: None,
     }
 }
 

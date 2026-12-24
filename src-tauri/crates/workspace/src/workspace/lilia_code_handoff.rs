@@ -103,8 +103,15 @@ pub async fn lilia_code_open_task_handoff_result(
 
 fn open_task_handoff_result(app: &AppHandle, handoff_id: &str) -> Result<(), String> {
     validate_handoff_id(handoff_id)?;
-    let status =
-        load_handoff_status(app, handoff_id)?.ok_or_else(|| "未找到任务交接记录".to_string())?;
+    // 停止等待之后 LiliaCode 才接收时,回执还没有读过。
+    let status = match read_handoff_receipt(&task_handoff_path(handoff_id)?, handoff_id)? {
+        Some(receipt) => {
+            persist_handoff_status(app, &receipt)?;
+            receipt
+        }
+        None => load_handoff_status(app, handoff_id)?
+            .ok_or_else(|| "未找到任务交接记录".to_string())?,
+    };
     if status.status != "accepted" || status.result_route.as_deref().is_none_or(str::is_empty) {
         return Err("LiliaCode 尚未接收该任务，暂时无法打开结果".to_string());
     }
@@ -374,8 +381,13 @@ pub(super) fn recent_handoffs(app: &AppHandle, since: i64) -> Result<Vec<InboxHa
             continue;
         }
         found.push(InboxHandoff {
+            id: handoff.id,
             repo_full_name: handoff.repository.full_name,
             branch: handoff.repository.branch,
+            head_sha: handoff
+                .pull_request
+                .as_ref()
+                .and_then(|pull| pull.head_sha.clone()),
             pull_number: handoff.pull_request.map(|pull| pull.number),
             run_id: handoff.workflow.map(|workflow| workflow.run_id),
             created_at,

@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use lilia_github_contracts::error::AppError;
-use lilia_github_contracts::inbox::{InboxItem, InboxNotifications, InboxRemote, InboxState};
+use lilia_github_contracts::inbox::{
+    InboxItem, InboxNotifications, InboxPullRequest, InboxRemote, InboxState,
+};
 use lilia_github_contracts::workspace::*;
 use lilia_github_workspace::runtime::WorkspaceContext;
 use lilia_github_workspace::workspace as backend;
@@ -20,6 +22,7 @@ use nana_ui::{NotificationHost, WindowHandle, runtime::StatusTone};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::dependencies::Batch;
 use crate::host::{DesktopHost, HostEvent};
 use crate::inbox::{Entry, Handled};
 
@@ -160,6 +163,8 @@ pub struct App {
 
     pub inbox_remote: Signal<Option<InboxRemote>>,
     pub inbox_state: Signal<InboxState>,
+    /// 正在进行或刚结束的批量合并。
+    pub batch: Signal<Option<Batch>>,
     /// 右侧正在看的条目。
     pub inbox_shown: Signal<Option<Entry>>,
     /// 每分钟加一,到时间的稍后提醒据此出现。
@@ -249,6 +254,7 @@ impl App {
             signed_in: signal(false),
             inbox_remote: signal(None),
             inbox_state: signal(InboxState::default()),
+            batch: signal(None),
             inbox_shown: signal(None),
             inbox_clock: signal(0),
             inbox_loading: signal(false),
@@ -628,6 +634,42 @@ impl App {
         })
     }
 
+    /// 收件箱读到的 PR 状态。仓库不在工作区里时没有。
+    pub fn known_pull(self, full_name: &str, number: u64) -> Option<InboxPullRequest> {
+        self.inbox_remote.with(|remote| {
+            let remote = remote.as_ref()?;
+            let own = remote
+                .repositories
+                .iter()
+                .filter(|repo| repo.full_name.eq_ignore_ascii_case(full_name))
+                .flat_map(|repo| &repo.pull_requests);
+            let elsewhere = remote
+                .review_requests
+                .iter()
+                .filter(|found| found.repo_full_name.eq_ignore_ascii_case(full_name))
+                .map(|found| &found.entry);
+            own.chain(elsewhere)
+                .find(|pull| pull.number == number)
+                .cloned()
+        })
+    }
+
+    /// 合并后可以放心删除的分支:确定不是默认分支,也没有别的 PR 以它为目标。
+    pub fn is_disposable_branch(self, full_name: &str, branch: &str) -> bool {
+        self.inbox_remote.with_untracked(|remote| {
+            remote.as_ref().is_some_and(|remote| {
+                remote.repositories.iter().any(|repo| {
+                    repo.full_name.eq_ignore_ascii_case(full_name)
+                        && repo.default_branch != branch
+                        && !repo
+                            .pull_requests
+                            .iter()
+                            .any(|pull| pull.base_branch == branch)
+                })
+            })
+        })
+    }
+
     // ---- 当前仓库 ----
 
     pub fn open_repo(self, key: RepoKey, tab: Tab) {
@@ -845,9 +887,18 @@ impl App {
                 }
                 Err(message) => self.notify(StatusTone::Danger, format!("{name}失败"), message),
             }
-            if self.local_id().as_ref() == Some(&id) {
-                self.reload_detail();
-            } else if let Ok(detail) = self
+            self.reload_repo(id);
+        });
+    }
+
+    /// 重新读取一个本地仓库的状态。
+    pub fn reload_repo(self, id: String) {
+        if self.local_id().as_ref() == Some(&id) {
+            self.reload_detail();
+            return;
+        }
+        spawn_local(async move {
+            if let Ok(detail) = self
                 .call(move |context| backend::repos::repo_get_detail(context, id))
                 .await
             {
@@ -903,9 +954,12 @@ impl App {
     }
 
     pub fn open_directory(self, target: &'static str) {
-        let Some(path) = self.summary_untracked().map(|summary| summary.path) else {
-            return;
-        };
+        if let Some(summary) = self.summary_untracked() {
+            self.open_path(summary.path, target);
+        }
+    }
+
+    pub fn open_path(self, path: String, target: &'static str) {
         let task = self.call_sync(move |context| {
             backend::system::system_open_path_target(context, path, target.to_owned())
         });

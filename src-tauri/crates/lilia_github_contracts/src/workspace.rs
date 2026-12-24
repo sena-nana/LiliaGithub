@@ -2088,6 +2088,16 @@ pub struct GitHubPullRequest {
     pub mergeable: Option<bool>,
     #[serde(default)]
     pub mergeable_state: Option<String>,
+    #[serde(default)]
+    pub head_sha: Option<String>,
+    /// 来源仓库;已经删除时为空。
+    #[serde(default)]
+    pub head_repo_full_name: Option<String>,
+    /// 来自另一个仓库(fork)。
+    #[serde(default)]
+    pub cross_repository: bool,
+    #[serde(default)]
+    pub changed_files: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

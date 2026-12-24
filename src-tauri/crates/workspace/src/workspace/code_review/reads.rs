@@ -1,7 +1,9 @@
 use lilia_github_contracts::code_review::{
-    GitHubPullRequestBranchProtectionSummary, GitHubPullRequestCodeReviewDetail,
+    GitHubCommitComparison, GitHubComparedCommit, GitHubPullRequestBranchProtectionSummary,
+    GitHubPullRequestCodeReviewDetail,
 };
 use reqwest::blocking::Client;
+use serde::Deserialize;
 
 use super::graphql::{fetch_review_graphql, review_thread_from_graphql};
 use super::mapping::{
@@ -117,6 +119,73 @@ pub async fn github_get_pull_request_code_review(
                 base_sha: pull.base.sha,
                 head_sha: pull.head.sha,
                 branch_protection,
+            })
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct ComparisonResponse {
+    status: String,
+    commits: Vec<ComparedCommitResponse>,
+    #[serde(default)]
+    files: Vec<ChangedFileResponse>,
+}
+
+#[derive(Deserialize)]
+struct ComparedCommitResponse {
+    sha: String,
+    commit: CommitMessageResponse,
+}
+
+#[derive(Deserialize)]
+struct CommitMessageResponse {
+    message: String,
+}
+
+/// `base` 之后到 `head` 为止的提交与改动。
+pub async fn github_compare_commits(
+    app: AppHandle,
+    repo_full_name: String,
+    base: String,
+    head: String,
+) -> Result<GitHubCommitComparison, String> {
+    const FAILURE: &str = "读取新提交失败";
+    run_core_operation(
+        app.clone(),
+        OperationKind::GitHubRead,
+        "读取新提交",
+        move || {
+            let (_binding, token) = github_require_token(&app)?;
+            let url = format!(
+                "{}/compare/{base}...{head}",
+                github_repo_api_url(&repo_full_name)?
+            );
+            let request = github_headers(build_client(&app)?.get(url), Some(&token));
+            let comparison: ComparisonResponse =
+                github_json(FAILURE, github_send(&app, FAILURE, request)?)?;
+            Ok(GitHubCommitComparison {
+                continuous: comparison.status == "ahead",
+                commits: comparison
+                    .commits
+                    .into_iter()
+                    .map(|commit| GitHubComparedCommit {
+                        sha: commit.sha,
+                        subject: commit
+                            .commit
+                            .message
+                            .lines()
+                            .next()
+                            .unwrap_or_default()
+                            .to_string(),
+                    })
+                    .collect(),
+                files: comparison
+                    .files
+                    .into_iter()
+                    .map(changed_file_from_response)
+                    .collect(),
             })
         },
     )

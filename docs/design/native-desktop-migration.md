@@ -33,6 +33,8 @@ desktop/                                  NanaUI 原生端
     state.rs       应用状态与后台任务
     inbox.rs       收件箱的界面状态;归类规则在 workspace crate
     sync.rs        同步按钮的下一步(纯函数)
+    checkouts.rs   检出与合并 PR 的界面流程;目录与分支的处理在 workspace crate
+    dependencies.rs  依赖更新的标题解析与批量合并
     handoff.rs     交给 LiliaCode 的任务内容(纯函数)与投递
     workflow_graph.rs  工作流的任务依赖(纯函数)
     tray.rs        托盘菜单
@@ -97,6 +99,8 @@ desktop/                                  NanaUI 原生端
 | Issue、PR 的浏览、新建、回复、关闭 | ✓ | ✓ |
 | PR 检查、差异、提交审查、合并 | ✓ | ✓ |
 | 逐行评论、回复审查讨论、编辑评论 | ✓ | ✓ |
+| 解决审查讨论、已看标记、检出 PR、合并后收尾 | — | ✓ |
+| 依赖更新批量合并 | — | ✓ |
 | GitHub Discussions | ✓ | ✓ |
 | Actions 日志、重跑、取消 | ✓ | ✓ |
 | Actions 产物预览、流程图 | ✓ | ✓ |

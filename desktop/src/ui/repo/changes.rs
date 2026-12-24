@@ -678,7 +678,6 @@ fn stash(
         loaded(data, |detail: &RepoStashDetail| {
             kit::scroll(super::file_changes(
                 detail.files.iter().map(Into::into).collect(),
-                None,
             ))
         }),
     ))

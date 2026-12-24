@@ -677,6 +677,13 @@ pub(super) struct GitHubPullRequestBranchRefResponse {
     pub(super) branch: String,
     #[serde(default)]
     pub(super) sha: Option<String>,
+    #[serde(default)]
+    pub(super) repo: Option<GitHubPullRequestBranchRepoResponse>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GitHubPullRequestBranchRepoResponse {
+    pub(super) full_name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -709,6 +716,8 @@ pub(super) struct GitHubPullRequestResponse {
     pub(super) mergeable: Option<bool>,
     #[serde(default)]
     pub(super) mergeable_state: Option<String>,
+    #[serde(default)]
+    pub(super) changed_files: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3185,6 +3194,8 @@ fn github_issue_like_from_response(issue: GitHubIssueResponse) -> GitHubIssue {
 pub(super) fn github_pull_request_from_response(
     pull_request: GitHubPullRequestResponse,
 ) -> GitHubPullRequest {
+    let head_repo = pull_request.head.repo.map(|repo| repo.full_name);
+    let base_repo = pull_request.base.repo.map(|repo| repo.full_name);
     GitHubPullRequest {
         number: pull_request.number,
         title: pull_request.title,
@@ -3225,6 +3236,10 @@ pub(super) fn github_pull_request_from_response(
         merged: pull_request.merged_at.is_some(),
         mergeable: pull_request.mergeable,
         mergeable_state: normalize_optional_string(pull_request.mergeable_state),
+        head_sha: pull_request.head.sha,
+        cross_repository: base_repo.is_some() && head_repo != base_repo,
+        head_repo_full_name: head_repo,
+        changed_files: pull_request.changed_files,
     }
 }
 
@@ -8424,6 +8439,67 @@ pub async fn github_update_pull_request_branch(
     .await
 }
 
+/// 合并成功后返回所用的令牌。之后的读取失败不影响合并已经发生。
+fn merge_pull_request(
+    app: &AppHandle,
+    repo_full_name: &str,
+    pull_number: u64,
+    request: GitHubMergePullRequestRequest,
+) -> Result<GitHubSession, String> {
+    let (_binding, token) = github_require_token(app)?;
+    let mut payload = serde_json::Map::new();
+    if let Some(value) = normalize_optional_string(request.method) {
+        payload.insert("merge_method".to_string(), serde_json::Value::String(value));
+    }
+    if let Some(value) = normalize_optional_string(request.commit_title) {
+        payload.insert("commit_title".to_string(), serde_json::Value::String(value));
+    }
+    if let Some(value) = normalize_optional_string(request.commit_message) {
+        payload.insert(
+            "commit_message".to_string(),
+            serde_json::Value::String(value),
+        );
+    }
+    if let Some(value) = normalize_optional_string(request.sha) {
+        payload.insert("sha".to_string(), serde_json::Value::String(value));
+    }
+    let client = build_client(app)?;
+    let response = github_send(
+        app,
+        "合并 GitHub Pull Request 失败",
+        github_headers(
+            client
+                .put(format!(
+                    "{}/pulls/{pull_number}/merge",
+                    github_repo_api_url(repo_full_name)?
+                ))
+                .json(&payload),
+            Some(&token),
+        ),
+    )?;
+    if !response.status().is_success() {
+        return Err(github_http_error("合并 GitHub Pull Request 失败", response));
+    }
+    let _ = clear_github_project_pull_request_cache(app, repo_full_name, &token);
+    Ok(token)
+}
+
+/// 只合并,不再读取合并后的内容。
+pub(super) async fn github_merge_pull_request_only(
+    app: AppHandle,
+    repo_full_name: String,
+    pull_number: u64,
+    request: GitHubMergePullRequestRequest,
+) -> Result<(), String> {
+    run_core_operation(
+        app.clone(),
+        OperationKind::GitHubWrite,
+        "合并 GitHub Pull Request",
+        move || merge_pull_request(&app, &repo_full_name, pull_number, request).map(|_| ()),
+    )
+    .await
+}
+
 pub async fn github_merge_pull_request(
     app: AppHandle,
     repo_full_name: String,
@@ -8438,40 +8514,7 @@ pub async fn github_merge_pull_request(
             if pull_number == 0 {
                 return Err("Pull Request 编号不合法".to_string());
             }
-            let (_binding, token) = github_require_token(&app)?;
-            let mut payload = serde_json::Map::new();
-            if let Some(value) = normalize_optional_string(request.method) {
-                payload.insert("merge_method".to_string(), serde_json::Value::String(value));
-            }
-            if let Some(value) = normalize_optional_string(request.commit_title) {
-                payload.insert("commit_title".to_string(), serde_json::Value::String(value));
-            }
-            if let Some(value) = normalize_optional_string(request.commit_message) {
-                payload.insert(
-                    "commit_message".to_string(),
-                    serde_json::Value::String(value),
-                );
-            }
-            if let Some(value) = normalize_optional_string(request.sha) {
-                payload.insert("sha".to_string(), serde_json::Value::String(value));
-            }
-            let client = build_client(&app)?;
-            let response = github_send(
-                &app,
-                "合并 GitHub Pull Request 失败",
-                github_headers(
-                    client
-                        .put(format!(
-                            "{}/pulls/{pull_number}/merge",
-                            github_repo_api_url(&repo_full_name)?
-                        ))
-                        .json(&payload),
-                    Some(&token),
-                ),
-            )?;
-            if !response.status().is_success() {
-                return Err(github_http_error("合并 GitHub Pull Request 失败", response));
-            }
+            let token = merge_pull_request(&app, &repo_full_name, pull_number, request)?;
             let pull_request = github_fetch_pull_request_response(
                 &app,
                 &repo_full_name,
@@ -8480,7 +8523,6 @@ pub async fn github_merge_pull_request(
                 "读取合并后的 Pull Request 失败",
             )?;
             let pull = github_pull_request_from_response(pull_request);
-            clear_github_project_pull_request_cache(&app, &repo_full_name, &token)?;
             Ok(pull)
         },
     )

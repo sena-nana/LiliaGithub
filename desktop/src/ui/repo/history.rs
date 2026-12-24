@@ -147,7 +147,7 @@ fn detail(app: App, hash: String) -> impl IntoView {
                 (!commit.body.trim().is_empty()).then(|| {
                     column().children(nana_ui::runtime::view::text(commit.body.trim().to_owned()))
                 }),
-                super::file_changes(commit.files.iter().map(Into::into).collect(), None),
+                super::file_changes(commit.files.iter().map(Into::into).collect()),
             )),
         ))
     })

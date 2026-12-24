@@ -72,7 +72,7 @@ LiliaGithub 聚焦 GitHub 工作区周边的仓库操作。它通过 LiliaUI 使
 
 <!-- 由 docs/feature-status.json 通过 scripts/sync-feature-status.mjs 生成。请修改数据源后运行 yarn feature-status:generate。 -->
 
-以下内容由项目的 Feature Status 单一真值生成。只有当前 main 分支上可用的用户功能才会标记为完成。最近核对时间：2026-12-23。
+以下内容由项目的 Feature Status 单一真值生成。只有当前 main 分支上可用的用户功能才会标记为完成。最近核对时间：2026-12-24。
 
 ### 本地 Git 和仓库管理
 
@@ -100,8 +100,8 @@ LiliaGithub 聚焦 GitHub 工作区周边的仓库操作。它通过 LiliaUI 使
 - [x] 包含 Changed Files、thread、回复和 review 提交的完整 Pull Request Code Review。
 - [x] 具备可恢复写入的 Issue、Pull Request 和 Discussion 评论往返。
 - [x] 取消 Actions 运行(原生端)。
-- [ ] PR 检出到本地、解决审查讨论，以及结合检查结果的合并。 `M2`
-- [ ] 跨仓库批量合并依赖更新 PR。 `M2`
+- [x] PR 检出到本地、解决审查讨论，以及结合检查结果的合并。
+- [x] 跨仓库批量合并依赖更新 PR。
 - [ ] 手动触发 Actions workflow。 `M4`
 - [ ] 跨仓库搜索 Issue 和 Pull Request。 `M4`
 
@@ -116,8 +116,8 @@ LiliaGithub 聚焦 GitHub 工作区周边的仓库操作。它通过 LiliaUI 使
 - [x] 从完整 Pull Request Review 和失败 Workflow 发起结构化 LiliaCode 修复任务交接，包含来源上下文、验收条件和结果返回路径。
 - [x] 支持多个根目录和工作区独立偏好的多个命名工作区。
 - [x] 定时刷新、只保留当前有效事项、可忽略和稍后处理的收件箱。
-- [ ] 在收件箱内直接审查、合并和处理失败。 `M2`
-- [ ] LiliaCode 任务的进展和结果回到收件箱。 `M2`
+- [x] 在收件箱内直接审查、合并和处理失败。
+- [x] LiliaCode 任务的进展和结果回到收件箱。
 
 ### 快速启动
 

@@ -72,7 +72,7 @@ LiliaGithub focuses on repository operations around GitHub workspaces. It consum
 
 <!-- Generated from docs/feature-status.json by scripts/sync-feature-status.mjs. Edit the source, then run yarn feature-status:generate. -->
 
-The list below is generated from the project's canonical feature-status data. Only user-facing capabilities available on the current main branch are marked complete. Last checked: 2026-12-23.
+The list below is generated from the project's canonical feature-status data. Only user-facing capabilities available on the current main branch are marked complete. Last checked: 2026-12-24.
 
 ### Local Git And Repository Management
 
@@ -100,8 +100,8 @@ The list below is generated from the project's canonical feature-status data. On
 - [x] Complete pull request code review with changed files, threads, replies, and review submission.
 - [x] Issue, pull request, and Discussion comment round-trips with recoverable writes.
 - [x] Actions run cancellation (native app).
-- [ ] Pull request checkout, review thread resolution, and merging with check results in view. `M2`
-- [ ] Batch merging of dependency update pull requests across repositories. `M2`
+- [x] Pull request checkout, review thread resolution, and merging with check results in view.
+- [x] Batch merging of dependency update pull requests across repositories.
 - [ ] Manual Actions workflow dispatch. `M4`
 - [ ] Issue and pull request search across repositories. `M4`
 
@@ -116,8 +116,8 @@ The list below is generated from the project's canonical feature-status data. On
 - [x] Structured LiliaCode fix-task handoff from full pull request reviews and failed workflows, with source context, acceptance criteria, and result return path.
 - [x] Multiple named workspaces with multiple roots and workspace-specific preferences.
 - [x] Inbox with scheduled refresh, only currently valid items, and dismiss and snooze.
-- [ ] Reviewing, merging, and handling failures directly inside the inbox. `M2`
-- [ ] LiliaCode task progress and results returned to the inbox. `M2`
+- [x] Reviewing, merging, and handling failures directly inside the inbox.
+- [x] LiliaCode task progress and results returned to the inbox.
 
 ### Quick Launch
 

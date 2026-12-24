@@ -8,8 +8,10 @@ mod discussions;
 mod files;
 mod history;
 pub mod issues;
+mod pull_dialogs;
 pub mod pulls;
 mod releases;
+pub mod review;
 mod run;
 
 use std::sync::Arc;
@@ -26,8 +28,7 @@ use nana_ui::runtime::view::{
     segmented_option, settings_row, signal, switch, when, widget,
 };
 use nana_ui::runtime::{
-    DiffEvent, DiffHunk, DiffLine, DiffReviewActions, DiffView, SemanticColorRole, TabOption, Tabs,
-    TabsEvent, Text,
+    DiffHunk, DiffLine, DiffView, SemanticColorRole, TabOption, Tabs, TabsEvent, Text,
 };
 
 use super::dialogs;
@@ -280,20 +281,17 @@ fn unified(patch: &str) -> AnyView {
     if hunks.is_empty() {
         return kit::paragraph("没有可显示的文本差异").into_any();
     }
-    widget(DiffView::new(hunks).review_actions(false)).into_any()
+    kit::diff(DiffView::new(hunks).review_actions(false)).into_any()
 }
 
-/// 提交、储藏与 PR 共用的文件差异列表。
-///
-/// `on_line` 存在时每个改动行都可以评论。
-fn file_changes(files: Vec<FileChange>, on_line: Option<LineAction>) -> impl IntoView {
+/// 提交与储藏共用的文件差异列表。
+fn file_changes(files: Vec<FileChange>) -> impl IntoView {
     let files = computed(move || files.clone());
     each(
         files,
         |file: &FileChange| file.path.clone(),
         move |file: FileChange| {
             let hunks = file.hunks;
-            let path = file.path.clone();
             column().gap(6).children((
                 kit::line().children((
                     widget(Text::new(file.path).truncating()),
@@ -306,42 +304,12 @@ fn file_changes(files: Vec<FileChange>, on_line: Option<LineAction>) -> impl Int
                 if hunks.is_empty() {
                     kit::paragraph("没有可显示的文本差异").into_any()
                 } else {
-                    diff(path, hunks, on_line.clone()).into_any()
+                    widget(DiffView::new(hunks).review_actions(false)).into_any()
                 },
             ))
         },
     )
     .gap(20)
-}
-
-/// 对某个文件的一行改动执行的操作。
-type LineAction = Arc<dyn Fn(&str, &DiffLine) + Send + Sync>;
-
-fn diff(path: String, hunks: Vec<DiffHunk>, on_line: Option<LineAction>) -> impl IntoView {
-    let Some(act) = on_line else {
-        return widget(DiffView::new(hunks).review_actions(false)).into_any();
-    };
-    let shown = hunks.clone();
-    widget(
-        DiffView::new(hunks)
-            .review_actions(DiffReviewActions::HunkAndLine)
-            .accept_label("评论")
-            .allow_reject(false),
-    )
-    .on(move |event: &DiffEvent| {
-        let line = match event {
-            DiffEvent::LineAccepted { hunk, line } => {
-                shown.get(*hunk).and_then(|hunk| hunk.lines.get(*line))
-            }
-            // 对整段的评论落在这段最后一行。
-            DiffEvent::HunkAccepted { hunk } => shown.get(*hunk).and_then(|hunk| hunk.lines.last()),
-            _ => None,
-        };
-        if let Some(line) = line {
-            act(&path, line);
-        }
-    })
-    .into_any()
 }
 
 #[derive(Clone, PartialEq)]

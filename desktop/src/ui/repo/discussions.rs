@@ -116,6 +116,7 @@ fn pages(
     });
     kit::master_detail(kit::MasterDetail {
         app,
+        review: None,
         items,
         query: signal(String::new()),
         status: kit::list_status(list),
@@ -534,7 +535,8 @@ fn send_comment(
     discussion_id: String,
     reply_to_id: Option<String>,
 ) -> impl IntoView {
-    reply_box(app, label, height, move |body, draft| {
+    let draft = signal(String::new());
+    reply_box(app, label, height, draft, move |body| {
         let request = GitHubCreateDiscussionCommentRequest {
             discussion_id: discussion_id.clone(),
             body,
@@ -543,7 +545,9 @@ fn send_comment(
         app.operate_github(
             "回复",
             move |context| backend::github_create_discussion_comment(context, request),
-            move |_| draft.set(String::new()),
+            move |_| {
+                draft.try_set_if_changed(String::new());
+            },
         );
     })
 }

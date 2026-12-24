@@ -2,16 +2,17 @@
 
 use std::time::Duration;
 
+use lilia_github_contracts::checkouts::CheckoutPlace;
 use lilia_github_contracts::code_review::GitHubPullRequestCodeReviewDetail;
 use lilia_github_contracts::workspace::{
     GitHubPullRequest, GitHubWorkflowJob, GitHubWorkflowRun, GitHubWorkflowRunDetail,
     LiliaCodePullRequestHandoffContext, LiliaCodeTaskHandoff, LiliaCodeTaskHandoffRepository,
     LiliaCodeTaskHandoffSource, LiliaCodeTaskHandoffStatus, LiliaCodeWorkflowHandoffContext,
-    RepoSummary,
 };
 use lilia_github_workspace::runtime::WorkspaceContext;
-use lilia_github_workspace::workspace::{code_review, github, system};
+use lilia_github_workspace::workspace::{checkouts, code_review, github, system};
 use nana_ui::runtime::StatusTone;
+use nana_ui::runtime::view::spawn_local;
 
 use crate::format::{github_time, now_seconds};
 use crate::state::App;
@@ -27,7 +28,7 @@ const RECEIPT_INTERVAL: Duration = Duration::from_millis(250);
 fn task(
     title: String,
     kind: &str,
-    worktree: &RepoSummary,
+    place: &CheckoutPlace,
     full_name: &str,
     source: (String, String),
     problem: String,
@@ -44,12 +45,9 @@ fn task(
         kind: kind.to_owned(),
         repository: LiliaCodeTaskHandoffRepository {
             full_name: full_name.to_owned(),
-            worktree_path: worktree.path.clone(),
-            branch: worktree.current_branch.clone().unwrap_or_default(),
-            remote_url: worktree
-                .canonical_remote_url
-                .clone()
-                .or_else(|| worktree.remote_url.clone()),
+            worktree_path: place.path.clone(),
+            branch: place.branch.clone(),
+            remote_url: place.remote_url.clone(),
         },
         source: LiliaCodeTaskHandoffSource {
             application: "LiliaGithub".to_owned(),
@@ -95,16 +93,13 @@ fn review_task(
     full_name: &str,
     pull: &GitHubPullRequest,
     review: &GitHubPullRequestCodeReviewDetail,
-    worktree: &RepoSummary,
-) -> Option<LiliaCodeTaskHandoff> {
+    place: &CheckoutPlace,
+) -> LiliaCodeTaskHandoff {
     let requirements = review_requirements(review);
-    if requirements.is_empty() {
-        return None;
-    }
     let mut handoff = task(
         format!("处理 PR #{} 审查意见", pull.number),
         "pullRequestReview",
-        worktree,
+        place,
         full_name,
         (
             format!("/repos/{full_name}/pulls/{}", pull.number),
@@ -130,19 +125,19 @@ fn review_task(
         head_sha: Some(review.head_sha.clone()),
         review_requirements: requirements,
     });
-    Some(handoff)
+    handoff
 }
 
 fn failure_task(
     full_name: &str,
     run: &GitHubWorkflowRun,
     summary: String,
-    worktree: &RepoSummary,
+    place: &CheckoutPlace,
 ) -> LiliaCodeTaskHandoff {
     let mut handoff = task(
         format!("修复 {} 失败", run.name),
         "workflowFailure",
-        worktree,
+        place,
         full_name,
         (
             format!("/repos/{full_name}/actions/runs/{}", run.id),
@@ -278,34 +273,7 @@ async fn deliver(
 }
 
 impl App {
-    /// 检出了指定分支的本地工作树。LiliaCode 需要在真实目录里工作。
-    fn worktree_on(self, full_name: &str, branch: &str) -> Option<RepoSummary> {
-        let found = self.repos.with_untracked(|repos| {
-            repos
-                .iter()
-                .find(|repo| {
-                    repo.current_branch.as_deref() == Some(branch)
-                        && repo
-                            .github_full_name
-                            .as_deref()
-                            .is_some_and(|name| name.eq_ignore_ascii_case(full_name))
-                })
-                .cloned()
-        });
-        if found.is_none() {
-            self.notify(
-                StatusTone::Warning,
-                "没有可用的本地目录",
-                format!("先在本地仓库切换到 {branch},再交给 LiliaCode。"),
-            );
-        }
-        found
-    }
-
     pub fn hand_off_review(self, full_name: String, pull: GitHubPullRequest) {
-        let Some(worktree) = self.worktree_on(&full_name, &pull.head_branch) else {
-            return;
-        };
         self.operate_github(
             "任务交接",
             move |context| async move {
@@ -315,8 +283,16 @@ impl App {
                     pull.number,
                 )
                 .await?;
-                let handoff = review_task(&full_name, &pull, &review, &worktree)
-                    .ok_or("没有未处理的审查意见")?;
+                if review_requirements(&review).is_empty() {
+                    return Err("没有未处理的审查意见".to_owned());
+                }
+                let place = checkouts::handoff_place_for_pull(
+                    context.clone(),
+                    full_name.clone(),
+                    pull.clone(),
+                )
+                .await?;
+                let handoff = review_task(&full_name, &pull, &review, &place);
                 deliver(context, handoff).await
             },
             move |status| self.handed_off(status),
@@ -324,9 +300,6 @@ impl App {
     }
 
     pub fn hand_off_failure(self, full_name: String, detail: GitHubWorkflowRunDetail) {
-        let Some(worktree) = self.worktree_on(&full_name, &detail.run.branch) else {
-            return;
-        };
         self.operate_github(
             "任务交接",
             move |context| async move {
@@ -346,7 +319,14 @@ impl App {
                     logs.push((job, log.map(|log| log.content)));
                 }
                 let summary = failure_summary(&detail.run, &logs)?;
-                let handoff = failure_task(&full_name, &detail.run, summary, &worktree);
+                let place = checkouts::handoff_place_for_run(
+                    context.clone(),
+                    full_name.clone(),
+                    detail.run.branch.clone(),
+                    detail.run.id,
+                )
+                .await?;
+                let handoff = failure_task(&full_name, &detail.run, summary, &place);
                 deliver(context, handoff).await
             },
             move |status| self.handed_off(status),
@@ -365,15 +345,19 @@ impl App {
             "可以在 LiliaCode 中查看进展。",
             "打开任务",
             false,
-            move || {
-                let id = id.clone();
-                self.operate_github(
-                    "打开任务",
-                    move |context| system::lilia_code_open_task_handoff_result(context, id),
-                    |_| {},
-                );
-            },
+            move || self.open_task(id.clone()),
         );
+    }
+
+    /// 在 LiliaCode 里打开交出去的任务。
+    pub fn open_task(self, id: String) {
+        let task =
+            self.call(move |context| system::lilia_code_open_task_handoff_result(context, id));
+        spawn_local(async move {
+            if let Err(message) = task.await {
+                self.notify(StatusTone::Danger, "无法打开任务", message);
+            }
+        });
     }
 }
 

@@ -8,6 +8,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use lilia_github_desktop::dependencies::Progress;
 use lilia_github_desktop::program::Desktop;
 use lilia_github_desktop::state::{App, RepoKey, Route, Tab};
 use nana_ui::{InputModifiers, KeyState, RuntimeApplication, WindowDescriptor};
@@ -295,14 +296,25 @@ impl Screen {
         self.press_nth(label, 0);
     }
 
-    fn press_nth(&mut self, label: &str, index: usize) {
-        self.settle();
-        let node = self
-            .nodes()
+    /// 名字相同、当前可以点的控件有几个。
+    fn count(&self, label: &str) -> usize {
+        self.pressable(label).len()
+    }
+
+    fn pressable(&self, label: &str) -> Vec<AccessibilityDumpNode> {
+        self.nodes()
             .into_iter()
             .filter(|node| node.label.as_deref() == Some(label) && !node.disabled)
             .filter(|node| !matches!(node.role.as_str(), "text" | "generic"))
             .filter(|node| node.bounds.width > 0.0 && node.bounds.height > 0.0)
+            .collect()
+    }
+
+    fn press_nth(&mut self, label: &str, index: usize) {
+        self.settle();
+        let node = self
+            .pressable(label)
+            .into_iter()
             .nth(index)
             .unwrap_or_else(|| panic!("找不到可用的「{label}」:{:#?}", self.texts()));
         let point = (
@@ -834,20 +846,48 @@ fn signing_in_opens_the_github_pages_and_their_actions_take_effect() {
             "https://github.com/acme/aurora.git",
         ],
     );
+    // PR 的分支:交给 LiliaCode 时有一次提交,之后它又推送了新的提交。
+    let fake = PathBuf::from(std::env::var_os("LILIA_FAKE_DIR").unwrap());
+    let seed = sandbox.path("seed-aurora");
+    let commit = |content: &str, message: &str| {
+        std::fs::write(seed.join("src/sync.rs"), content).unwrap();
+        git(&seed, &["add", "-A"]);
+        git(&seed, &["commit", "-q", "-m", message]);
+        git(&seed, &["rev-parse", "HEAD"])
+    };
+    git(&seed, &["switch", "-q", "-c", "feature/sync"]);
+    let handed_off = commit("fn sync() {}\n", "比较远端引用");
+    let head = commit("fn sync() { pull() }\n", "补充离线测试");
+    git(
+        &seed,
+        &[
+            "push",
+            "-q",
+            "origin",
+            "feature/sync",
+            "feature/sync:refs/pull/7/head",
+        ],
+    );
+    git(&seed, &["switch", "-q", "main"]);
+    std::fs::write(fake.join("head"), &head).unwrap();
+    hand_off_earlier(&sandbox, &work, &handed_off);
     // 新建到 GitHub 的仓库从本地目录克隆。
     sandbox.repository("nova");
     std::fs::remove_dir_all(sandbox.path("code").join("nova")).unwrap();
-    let redirect = sandbox.path("gitconfig");
+    let config = sandbox.path("gitconfig");
+    // Git 也走假的 GitHub,读到的是这里的仓库。
     std::fs::write(
-        &redirect,
-        format!(
-            "[url \"{}\"]\n\tinsteadOf = https://github.com/lilia/nova.git\n",
-            sandbox.path("nova.git").display()
-        ),
+        &config,
+        format!("[http]\n\tsslCAInfo = {}\n", fake.join("ca.pem").display()),
+    )
+    .unwrap();
+    std::fs::write(
+        fake.join("repositories"),
+        sandbox.root.to_string_lossy().as_bytes(),
     )
     .unwrap();
     // SAFETY: 用例由 SERIAL 串行,此时没有其他线程读取环境变量。
-    unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", &redirect) };
+    unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", &config) };
     let bus = NotificationBus::start();
     let Some(mut screen) = Screen::open(&sandbox) else {
         return;
@@ -892,7 +932,6 @@ fn signing_in_opens_the_github_pages_and_their_actions_take_effect() {
     screen.shot("71-inbox-replied");
     // 登录时已有的事项不通知;访客提问后通知一次,点击就打开那个 Issue。
     assert_eq!(bus.received(), []);
-    let fake = PathBuf::from(std::env::var_os("LILIA_FAKE_DIR").unwrap());
     let ask = |screen: &mut Screen, number: &str| {
         std::fs::write(fake.join("ask"), number).unwrap();
         screen.app().load_inbox(None);
@@ -940,6 +979,9 @@ fn signing_in_opens_the_github_pages_and_their_actions_take_effect() {
     assert_eq!(bus.received().len(), 1);
     screen.press("恢复通知");
     screen.gone("不通知的仓库");
+
+    review_and_check_out(&mut screen, &sandbox, &work);
+    merge_dependencies(&mut screen, &fake);
     screen.press("全部仓库");
     screen.press("GitHub");
     screen.see("cirrus");
@@ -1006,8 +1048,9 @@ fn signing_in_opens_the_github_pages_and_their_actions_take_effect() {
     screen.press("检查");
     screen.see("构建 Windows");
     screen.shot("55-checks");
-    screen.press_nth("文件", 1);
+    screen.press("改动 3");
     screen.see("remote_changed()");
+    screen.see("已看 1");
     screen.shot("56-pull-files");
     screen.press("回复");
     screen.fill("内容", "离线时直接返回");
@@ -1026,10 +1069,43 @@ fn signing_in_opens_the_github_pages_and_their_actions_take_effect() {
     });
     screen.see("这一行需要测试");
     screen.shot("63-threads");
-    screen.press("压缩合并");
+    // 合并后连同本地的分支与主分支一起收尾,没提交的改动不受影响。
+    sandbox.push_from_elsewhere(
+        "aurora",
+        "CHANGELOG.md",
+        "合并的内容\n",
+        "同步前先比较远端引用",
+    );
+    // 讨论没解决完时,合并不是主按钮。
+    assert_eq!(screen.count("合并"), 0);
+    screen.press("标为已解决");
+    screen.finish("解决讨论", |_| true);
+    screen.press("标为已解决");
+    screen.finish("解决讨论", |_| true);
+    screen.see("没有未解决的讨论");
+    // 有新提交时先重新载入,不会直接合并没看过的内容。
+    let head = std::fs::read_to_string(fake.join("head")).unwrap();
+    for latest in ["e".repeat(40), head] {
+        std::fs::write(fake.join("head"), latest).unwrap();
+        screen.app().refresh();
+        screen.see("有新提交,重新载入");
+        assert_eq!(screen.count("合并"), 0);
+        screen.press("有新提交,重新载入");
+        screen.gone("有新提交,重新载入");
+    }
     screen.press("合并");
-    screen.finish("合并", |_| true);
-    screen.see("没有 Pull Request");
+    screen.see("GitHub 和本地的这个分支都会删除");
+    screen.shot("64-merge");
+    let dialog = screen.count("合并") - 1;
+    screen.press_nth("合并", dialog);
+    screen.finish("合并", |app| app.overlay.with_untracked(Option::is_none));
+    screen.gone("同步前先比较远端引用");
+    assert_eq!(git(&work, &["branch", "--list", "feature/sync"]), "");
+    assert!(work.join("CHANGELOG.md").is_file());
+    assert_eq!(
+        std::fs::read_to_string(work.join("README.md")).unwrap(),
+        "还没提交\n"
+    );
 
     screen.press("Actions");
     screen.press("新增更新日志");
@@ -1096,4 +1172,154 @@ fn signing_in_opens_the_github_pages_and_their_actions_take_effect() {
         app.summary_untracked()
             .is_some_and(|summary| summary.name == "nova")
     });
+}
+
+/// 留下一条「这个 PR 之前交给过 LiliaCode」的记录。
+fn hand_off_earlier(sandbox: &Sandbox, work: &Path, head_sha: &str) {
+    let record = serde_json::json!({
+        "recent": ["earlier"],
+        "status:earlier": {
+            "protocol": "lilia-code-task-handoff", "version": 1, "handoffId": "earlier",
+            "status": "accepted", "taskId": "t1", "projectId": "p1", "resultRoute": "/tasks/t1",
+            "error": null, "updatedAt": "0"
+        },
+        "draft:earlier": {
+            "protocol": "lilia-code-task-handoff", "version": 1, "id": "earlier",
+            "createdAt": lilia_github_desktop::format::github_time(
+                lilia_github_desktop::format::now_seconds() - 6 * 3600
+            ),
+            "title": "处理审查意见", "kind": "pullRequestReview",
+            "repository": {
+                "fullName": "acme/aurora", "worktreePath": work, "branch": "feature/sync",
+                "remoteUrl": null
+            },
+            "source": {"application": "LiliaGithub", "route": "/", "objectUrl": null},
+            "problem": "处理审查意见", "relatedFiles": [], "logSummary": null,
+            "acceptanceCriteria": [],
+            "pullRequest": {
+                "number": 7, "headBranch": "feature/sync", "headSha": head_sha,
+                "baseBranch": "main", "reviewRequirements": ["处理离线"]
+            },
+            "workflow": null
+        }
+    });
+    std::fs::create_dir_all(sandbox.path("data")).unwrap();
+    std::fs::write(
+        sandbox.path("data").join("lilia-code-handoffs.json"),
+        record.to_string(),
+    )
+    .unwrap();
+}
+
+/// 看 LiliaCode 交回来的改动,逐个文件审查,解决讨论,再检出到单独的目录。
+fn review_and_check_out(screen: &mut Screen, sandbox: &Sandbox, work: &Path) {
+    screen.press("收件箱");
+    screen.press("同步前先比较远端引用");
+    screen.see("LiliaCode 推送了 2 个提交");
+    screen.see("补充离线测试");
+    screen.see("src/sync.rs");
+    screen.shot("75-handoff-result");
+    // 新改动里没有交出去之前就有的文件。
+    screen.press("只看新改动");
+    screen.see("返回收件箱");
+    screen.see("2 个文件");
+    screen.gone("remote_changed()");
+    screen.see("app.retry()");
+    screen.shot("76-new-changes");
+    screen.press("显示全部改动");
+    screen.see("remote_changed()");
+    screen.gone("app.retry()");
+    screen.press("已看");
+    screen.see("3 个文件 · 已看 1");
+    screen.shot("77-review");
+    // 切换分页、重新读取都不丢掉写了一半的内容。
+    screen.press("提交审查");
+    screen.fill("审查意见", "先看看离线的情况");
+    screen.press("说明与讨论");
+    screen.fill("回复", "晚些时候回来看");
+    screen.app().refresh();
+    screen.wait("重新读取", |app| !app.inbox_loading.get_untracked());
+    screen.see("晚些时候回来看");
+    screen.press("改动 3");
+    screen.see("先看看离线的情况");
+    screen.fill("审查意见", "");
+    screen.press("收起审查");
+    // 点文件就滚动到那里。
+    let top = |screen: &Screen| {
+        screen
+            .nodes()
+            .into_iter()
+            .filter(|node| node.label.as_deref() == Some("tests/offline.rs") && node.role == "text")
+            .map(|node| node.bounds.y)
+            .fold(f32::MIN, f32::max)
+    };
+    let before = top(screen);
+    screen.press("tests/offline.rs");
+    assert!(top(screen) < before, "没有滚动到选中的文件");
+    screen.shot("78-review-jump");
+    screen.press("src/sync.rs");
+    screen.press("标为已解决");
+    screen.finish("解决讨论", |_| true);
+    screen.see("1 条讨论已解决");
+    screen.gone("这里要不要处理离线?");
+    screen.press("1 条讨论已解决");
+    screen.see("这里要不要处理离线?");
+    screen.press("重新打开");
+    screen.finish("重新打开讨论", |_| true);
+    screen.gone("1 条讨论已解决");
+    screen.press("返回收件箱");
+    screen.see("需要处理");
+
+    // 仓库里有没提交的改动:先问,放到单独的目录后原来的改动还在。
+    std::fs::write(work.join("README.md"), "还没提交\n").unwrap();
+    screen.press("检出");
+    screen.see("收起改动,再切换分支");
+    screen.shot("79-check-out");
+    let dialog = screen.count("检出") - 1;
+    screen.press_nth("检出", dialog);
+    screen.finish("检出", |app| app.overlay.with_untracked(Option::is_none));
+    screen.see("已检出到单独的目录");
+    screen.see("打开目录");
+    screen.shot("80-checked-out");
+    let separate = sandbox.path("data/worktrees/acme/aurora-7");
+    assert_eq!(
+        git(&separate, &["branch", "--show-current"]),
+        "feature/sync"
+    );
+    assert_eq!(git(work, &["branch", "--show-current"]), "main");
+    assert_eq!(
+        std::fs::read_to_string(work.join("README.md")).unwrap(),
+        "还没提交\n"
+    );
+}
+
+/// 五个依赖更新:一个检查失败,一个不勾选,其余按顺序合并,中途出现冲突的跳过。
+fn merge_dependencies(screen: &mut Screen, fake: &Path) {
+    std::fs::write(fake.join("bots"), "1").unwrap();
+    screen.app().load_inbox(None);
+    screen.wait("后台刷新", |app| !app.inbox_loading.get_untracked());
+    screen.see("4 个可以合并");
+    screen.press("依赖更新 5 个");
+    screen.see("7.8.0 → 7.8.6");
+    screen.shot("81-dependencies");
+    screen.press("react");
+    screen.press("合并 3 个");
+    screen.see("按顺序压缩合并");
+    screen.shot("82-merge-dependencies");
+    screen.press("合并");
+    screen.wait("批量合并", |app| {
+        app.batch
+            .with_untracked(|batch| batch.as_ref().is_some_and(|batch| !batch.running))
+            && !app.inbox_loading.get_untracked()
+    });
+    screen.see("有冲突,已跳过");
+    screen.shot("83-merged-dependencies");
+    let progress = screen.app().batch.with_untracked(|batch| {
+        let rows = &batch.as_ref().unwrap().rows;
+        rows.iter()
+            .map(|(item, progress)| (item.title.clone(), *progress == Progress::Merged))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(progress.iter().filter(|(_, merged)| *merged).count(), 2);
+    assert!(progress.contains(&("Bump vite from 5.4.0 to 6.0.1".to_owned(), false)));
 }

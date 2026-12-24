@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::{fmt, io};
 
 use serde::Serialize;
@@ -79,6 +79,10 @@ pub trait WorkspaceRuntime: Send + Sync {
     fn resource_dir(&self) -> Option<PathBuf> {
         None
     }
+    /// 应用自己的数据目录,用来存放为 PR 准备的工作目录。
+    fn data_dir(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -98,6 +102,8 @@ struct WorkspaceAppStateInner {
     github_runtime: GitHubRuntimeState,
     inbox_runtime: InboxRuntimeState,
     settings_runtime: SettingsRuntimeState,
+    /// 保护检出记录的读改写。
+    checkouts: Mutex<()>,
     shutdown: AtomicBool,
 }
 
@@ -140,6 +146,7 @@ impl WorkspaceAppState {
                 github_runtime: GitHubRuntimeState::default(),
                 inbox_runtime: InboxRuntimeState::default(),
                 settings_runtime: SettingsRuntimeState::default(),
+                checkouts: Mutex::new(()),
                 shutdown: AtomicBool::new(false),
             }),
         }
@@ -199,6 +206,10 @@ impl WorkspaceContext {
         self.runtime.resource_dir()
     }
 
+    pub fn data_dir(&self) -> Option<PathBuf> {
+        self.runtime.data_dir()
+    }
+
     pub fn submit_task(&self, spec: TaskSpec, job: TaskJob) -> Result<TaskHandle, String> {
         self.app_state.inner.task_runtime.submit(spec, job)
     }
@@ -209,6 +220,10 @@ impl WorkspaceContext {
 
     pub fn shutdown(&self) {
         self.app_state.shutdown();
+    }
+
+    pub(crate) fn checkouts_lock(&self) -> &Mutex<()> {
+        &self.app_state.inner.checkouts
     }
 
     pub(crate) fn operation_registry(&self) -> Arc<OperationRegistry> {

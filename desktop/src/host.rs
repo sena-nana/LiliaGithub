@@ -107,6 +107,10 @@ impl WorkspaceRuntime for DesktopHost {
         open_external(url, with)
     }
 
+    fn data_dir(&self) -> Option<PathBuf> {
+        Some(self.directory.clone())
+    }
+
     fn emit(&self, event: &str, payload: Value) -> Result<(), String> {
         self.events
             .send(HostEvent {

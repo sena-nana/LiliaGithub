@@ -1,5 +1,7 @@
 //! LiliaGithub 原生桌面端。
 
+pub mod checkouts;
+pub mod dependencies;
 pub mod format;
 pub mod handoff;
 pub mod host;

@@ -172,8 +172,8 @@ fn event_text(event: &str) -> Option<&'static str> {
 }
 
 /// Issue 与 PR 的回复框。
-pub fn reply(app: App, full_name: String, number: u64) -> impl IntoView {
-    reply_box(app, "回复", 88.0, move |body, sent| {
+pub fn reply(app: App, full_name: String, number: u64, draft: Signal<String>) -> impl IntoView {
+    reply_box(app, "回复", 88.0, draft, move |body| {
         let full_name = full_name.clone();
         app.operate_github(
             "回复",
@@ -185,19 +185,22 @@ pub fn reply(app: App, full_name: String, number: u64) -> impl IntoView {
                     GitHubIssueCommentRequest { body },
                 )
             },
-            move |_| sent.set(String::new()),
+            // 发送期间可能已经离开这一页。
+            move |_| {
+                draft.try_set_if_changed(String::new());
+            },
         );
     })
 }
 
-/// 输入框与发送按钮。`send` 在成功后清空传入的草稿,失败时草稿保留。
+/// 输入框与发送按钮。`send` 在成功后清空 `draft`,失败时草稿保留。
 pub fn reply_box(
     app: App,
     label: &'static str,
     height: f32,
-    send: impl Fn(String, Signal<String>) + Send + 'static,
+    draft: Signal<String>,
+    send: impl Fn(String) + Send + 'static,
 ) -> impl IntoView {
-    let draft = signal(String::new());
     column().gap(8).children((
         text_area()
             .label(Some(Arc::from(label)))
@@ -211,7 +214,7 @@ pub fn reply_box(
                     draft.with(|draft| draft.trim().is_empty()) || app.busy.with(Option::is_some)
                 })
                 .on(move |_: &Activate| {
-                    send(draft.get_untracked().trim().to_owned(), draft);
+                    send(draft.get_untracked().trim().to_owned());
                 }),
         )),
     ))

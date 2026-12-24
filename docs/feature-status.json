@@ -1,5 +1,5 @@
 {
-  "lastChecked": "2026-12-23",
+  "lastChecked": "2026-12-24",
   "sections": [
     {
       "id": "local-git",
@@ -189,8 +189,7 @@
         },
         {
           "id": "pull-request-landing",
-          "complete": false,
-          "milestone": "M2",
+          "complete": true,
           "text": {
             "en": "Pull request checkout, review thread resolution, and merging with check results in view.",
             "zh-CN": "PR 检出到本地、解决审查讨论，以及结合检查结果的合并。"
@@ -198,8 +197,7 @@
         },
         {
           "id": "dependency-batch-merge",
-          "complete": false,
-          "milestone": "M2",
+          "complete": true,
           "text": {
             "en": "Batch merging of dependency update pull requests across repositories.",
             "zh-CN": "跨仓库批量合并依赖更新 PR。"
@@ -306,8 +304,7 @@
         },
         {
           "id": "inbox-in-place",
-          "complete": false,
-          "milestone": "M2",
+          "complete": true,
           "text": {
             "en": "Reviewing, merging, and handling failures directly inside the inbox.",
             "zh-CN": "在收件箱内直接审查、合并和处理失败。"
@@ -315,8 +312,7 @@
         },
         {
           "id": "handoff-return",
-          "complete": false,
-          "milestone": "M2",
+          "complete": true,
           "text": {
             "en": "LiliaCode task progress and results returned to the inbox.",
             "zh-CN": "LiliaCode 任务的进展和结果回到收件箱。"

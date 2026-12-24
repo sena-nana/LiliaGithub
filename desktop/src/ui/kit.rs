@@ -6,15 +6,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use nana_ui::SplitAxis;
 use nana_ui::core::{ButtonKind, ControlSize, SpacingStep, TypeRole};
 use nana_ui::runtime::view::{
-    AnyView, Computed, El, IntoProp, IntoView, Resource, Signal, SplitPaneElExt, column, computed,
-    dynamic, each_virtual, empty_state, icon, icon_button, search_input, segmented,
-    segmented_option, signal, spinner, status_badge, watch_effect, widget,
+    AnyView, Computed, El, EntityRef, IntoProp, IntoView, Resource, Signal, SplitPaneElExt, column,
+    computed, dynamic, each_virtual, empty_state, entity_ref, icon, icon_button, row, search_input,
+    segmented, segmented_option, signal, spinner, status_badge, untrack, watch_effect, widget,
 };
 use nana_ui::runtime::{
-    Button, Icon, LengthSpec, ListItem, ScrollAxes, ScrollView, SemanticColorRole, SplitPane,
-    SplitPaneModel, Stack, StatusTone, Text,
+    Button, Card, DiffView, Icon, LengthSpec, ListItem, ScrollAxes, ScrollView, SemanticColorRole,
+    SplitPane, SplitPaneModel, Stack, StatusTone, Text,
 };
 
+use super::repo::review::Review;
 use crate::state::{App, Overlay};
 
 pub fn px(value: f32) -> Option<LengthSpec> {
@@ -46,14 +47,21 @@ pub fn spacer() -> El<Stack> {
 
 /// 可滚动的正文,统一负责页面的左右留白。
 pub fn scroll(content: impl IntoView) -> impl IntoView {
-    widget(ScrollView::fill(ScrollAxes::Vertical)).children(
-        widget(
-            Stack::column(0.0)
-                .gap_step(SpacingStep::Lg)
-                .padding_step(SpacingStep::Lg, SpacingStep::Md),
+    scroll_in(entity_ref(), content)
+}
+
+/// 同 [`scroll`],之后可以通过 `scroll` 移动位置。
+pub fn scroll_in(scroll: EntityRef<ScrollView>, content: impl IntoView) -> impl IntoView {
+    widget(ScrollView::fill(ScrollAxes::Vertical))
+        .entity_ref(scroll)
+        .children(
+            widget(
+                Stack::column(0.0)
+                    .gap_step(SpacingStep::Lg)
+                    .padding_step(SpacingStep::Lg, SpacingStep::Md),
+            )
+            .children(content),
         )
-        .children(content),
-    )
 }
 
 /// 可滚动的分组清单,边距与 [`records`] 一致。
@@ -221,6 +229,118 @@ where
         },
     )
     .grow()
+}
+
+/// 始终是最近一次读到的内容。
+pub struct Latest<T: 'static>(Signal<Loaded<T>>);
+
+impl<T> Clone for Latest<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Latest<T> {}
+
+impl<T> Latest<T> {
+    pub fn with<R>(self, read: impl FnOnce(&T) -> R) -> R {
+        self.0
+            .with(|loaded| read(loaded.ok().expect("只保存读取成功的结果")))
+    }
+
+    pub fn with_untracked<R>(self, read: impl FnOnce(&T) -> R) -> R {
+        untrack(|| self.with(read))
+    }
+
+    /// 每次重新读取后都会变化。
+    pub fn changes(self) -> Signal<Loaded<T>> {
+        self.0
+    }
+}
+
+/// 同 [`loaded_or`],但界面只建一次,重新读取后内容通过 [`Latest`] 更新,
+/// 滚动位置与写了一半的内容都会留下。
+pub fn live<T, V, C>(
+    data: Resource<Loaded<T>>,
+    controls: impl Fn() -> C + Send + 'static,
+    view: impl Fn(Latest<T>) -> V + Send + 'static,
+) -> impl IntoView
+where
+    T: Send + Sync + 'static,
+    V: IntoView,
+    C: IntoView,
+{
+    let read = move || data.get().filter(|loaded| loaded.ok().is_some());
+    let status = list_status(data);
+    // 读到过一次之后,重新读取失败也不换掉已有的内容。
+    let shown = signal(false);
+    watch_effect(move || {
+        if read().is_some() {
+            shown.set_if_changed(true);
+        }
+    });
+    let stage = computed(move || {
+        if shown.get() {
+            ListStatus::Ready
+        } else {
+            status.get()
+        }
+    });
+    dynamic(stage, move |stage: &ListStatus| {
+        match (stage, untrack(read)) {
+            (ListStatus::Failed(message), _) => fill()
+                .children((controls(), failure(message.clone(), move || data.refetch())))
+                .into_any(),
+            (ListStatus::Ready, Some(first)) => {
+                let latest = signal(first);
+                watch_effect(move || {
+                    if let Some(loaded) = read() {
+                        latest.set_if_changed(loaded);
+                    }
+                });
+                fill()
+                    .children((
+                        dynamic(status, move |status: &ListStatus| match status {
+                            ListStatus::Failed(message) => bar()
+                                .children((
+                                    fact(
+                                        nana_ui::icons_tabler::ALERT_TRIANGLE,
+                                        StatusTone::Warning,
+                                        format!("没有刷新:{message}"),
+                                    ),
+                                    spacer(),
+                                    action("重试", nana_ui::icons_tabler::REFRESH)
+                                        .on_activate(move || data.refetch()),
+                                ))
+                                .into_any(),
+                            _ => ().into_any(),
+                        }),
+                        view(Latest(latest)),
+                    ))
+                    .into_any()
+            }
+            _ => loading(),
+        }
+    })
+    .grow()
+}
+
+/// 高度随内容的差异,由外层滚动。
+pub fn diff(mut view: DiffView) -> El<DiffView> {
+    Arc::make_mut(&mut view.style.layout).height = Some(LengthSpec::Shrink);
+    widget(view)
+}
+
+/// 带底色的一块内容。
+pub fn card() -> El<Card> {
+    widget(Card::new()).width(Some(LengthSpec::Fill))
+}
+
+/// 图标与一句说明,用于状态条。
+pub fn fact(glyph: Icon, tone: StatusTone, text: impl IntoProp<String>) -> impl IntoView {
+    row()
+        .gap(6)
+        .children((icon(glyph).foreground(Some(tone_color(tone))), meta(text)))
 }
 
 // ---- 清单 ----
@@ -412,6 +532,8 @@ impl Create {
 
 pub struct MasterDetail {
     pub app: App,
+    /// 审查 PR 时清单一列换成文件,并给出返回按钮的文字。
+    pub review: Option<(Review, &'static str)>,
     pub items: Computed<Vec<Record>>,
     pub query: Signal<String>,
     pub status: Computed<ListStatus>,
@@ -426,6 +548,7 @@ pub struct MasterDetail {
 pub fn master_detail(page: MasterDetail) -> impl IntoView {
     let MasterDetail {
         app,
+        review,
         items,
         query,
         status,
@@ -495,6 +618,10 @@ pub fn master_detail(page: MasterDetail) -> impl IntoView {
         })
         .grow(),
     ));
+    let list = match review {
+        Some((review, back)) => review.beside(back, list).into_any(),
+        None => list.into_any(),
+    };
     split(
         360.0,
         list,

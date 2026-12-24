@@ -1,5 +1,5 @@
 """测试用的本地 GitHub:HTTPS 代理 + 内存数据。由 run.sh 启动,不接触真实账号。"""
-import os,sys,socket,ssl,threading,json,re,datetime,io,zipfile
+import os,sys,subprocess,socket,ssl,threading,json,re,datetime,io,zipfile
 from urllib.parse import urlparse,parse_qs
 now=datetime.datetime.now(datetime.timezone.utc)
 def t(h):return (now-datetime.timedelta(hours=h)).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -10,13 +10,22 @@ def issue(n,title,st="open",**k):
     d={"id":1000+n,"node_id":f"I{n}","number":n,"title":title,"state":st,"body":"启动后**首次同步**会等待约 5 秒。\n\n1. 打开仓库\n2. 点击检查更新\n\n```\ngit fetch --all\n```\n","html_url":f"{R}/issues/{n}","user":user("mika"),"labels":[{"name":"bug","color":"d73a4a","description":""}],"assignees":[user("lilia")],"assignee":user("lilia"),"milestone":None,"comments":1,"created_at":t(72),"updated_at":t(n),"closed_at":None,"locked":False,"repository_url":"https://api.github.com/repos/acme/aurora","repository":repo("aurora",1),"author_association":"MEMBER"};d.update(k);return d
 issues={3:issue(3,"首次同步明显偏慢"),5:issue(5,"深色主题下分隔线过淡")}
 comments={3:[{"id":1,"node_id":"c1","body":"我这边也能复现,网络正常。","user":user("rin"),"created_at":t(20),"updated_at":t(20),"html_url":R+"/issues/3#c1","author_association":"MEMBER"}]}
-head="a"*40
-pulls={7:{"id":7007,"node_id":"P7","number":7,"title":"同步前先比较远端引用","state":"open","draft":False,"merged":False,"merged_at":None,"mergeable":True,"mergeable_state":"clean","rebaseable":True,"body":"减少不必要的拉取。\n\nCloses #3","html_url":R+"/pull/7","user":user("mika"),"labels":[],"assignees":[],"requested_reviewers":[user("lilia")],"requested_teams":[],"milestone":None,"head":{"ref":"feature/sync","sha":head,"label":"acme:feature/sync","repo":repo("aurora",1),"user":user("acme")},"base":{"ref":"main","sha":"b"*40,"label":"acme:main","repo":repo("aurora",1),"user":user("acme")},"comments":1,"review_comments":1,"commits":2,"additions":3,"deletions":1,"changed_files":1,"created_at":t(30),"updated_at":t(2),"closed_at":None,"merge_commit_sha":None,"maintainer_can_modify":True,"auto_merge":None}}
+head="a"*40 # 测试写下真实提交后,发出前换成它
+def note(name):
+    p=os.path.join(sys.argv[2],name);return open(p).read().strip() if os.path.exists(p) else None
+pulls={7:{"id":7007,"node_id":"P7","number":7,"title":"同步前先比较远端引用","state":"open","draft":False,"merged":False,"merged_at":None,"mergeable":True,"mergeable_state":"clean","rebaseable":True,"body":"减少不必要的拉取。\n\nCloses #3","html_url":R+"/pull/7","user":user("mika"),"labels":[],"assignees":[],"requested_reviewers":[user("lilia")],"requested_teams":[],"milestone":None,"head":{"ref":"feature/sync","sha":head,"label":"acme:feature/sync","repo":repo("aurora",1),"user":user("acme")},"base":{"ref":"main","sha":"b"*40,"label":"acme:main","repo":repo("aurora",1),"user":user("acme")},"comments":1,"review_comments":1,"commits":2,"additions":3,"deletions":1,"changed_files":3,"created_at":t(30),"updated_at":t(2),"closed_at":None,"merge_commit_sha":None,"maintainer_can_modify":True,"auto_merge":None}}
+def bot(n,title,**k):pulls[n]={**pulls[7],"id":7000+n,"node_id":f"P{n}","number":n,"title":title,"user":{**user("dependabot[bot]"),"type":"Bot"},"html_url":f"{R}/pull/{n}","head":{**pulls[7]["head"],"ref":f"dependabot/{n}","sha":f"{n:040d}"},**k}
+def bots():
+    bot(21,"Bump semver from 7.8.0 to 7.8.6");bot(22,"Bump @types/node from 20.1.0 to 22.0.0");bot(23,"Bump vite from 5.4.0 to 6.0.1");bot(24,"Update dependency react to v19");bot(25,"Bump eslint from 8.57.0 to 9.15.0",mergeable_state="unstable")
 def run(i,name,c,h,st="completed"):return {"id":i,"name":"CI","display_title":name,"status":st,"conclusion":c,"head_branch":"main","head_sha":head,"event":"push","html_url":f"{R}/actions/runs/{i}","created_at":t(h),"updated_at":t(h),"run_started_at":t(h),"run_number":i,"run_attempt":1,"workflow_id":11,"actor":user("mika"),"triggering_actor":user("mika"),"path":".github/workflows/ci.yml","pull_requests":[],"repository":repo("aurora",1),"head_commit":{"id":head,"message":name,"timestamp":t(h),"author":{"name":"mika","email":"m@example.invalid"}}}
 runs=[run(901,"新增更新日志","failure",3),run(900,"初始提交","success",40),run(902,"同步前先比较远端引用",None,0,"in_progress")]
 def steps(f):return [{"name":n,"status":"completed","conclusion":"failure" if f and n=="运行测试" else "success","number":i,"started_at":t(3),"completed_at":t(3)} for i,n in enumerate(["检出代码","安装依赖","运行测试"],1)]
 def job(i,n,c):return {"id":i,"run_id":901,"name":n,"status":"completed","conclusion":c,"started_at":t(3),"completed_at":t(3),"html_url":R,"steps":steps(c=="failure"),"runner_name":"x","labels":["ubuntu"],"head_sha":head,"run_attempt":1,"workflow_name":"CI"}
 patch="@@ -1,3 +1,5 @@\n fn sync() {\n-    pull();\n+    if remote_changed() {\n+        pull();\n+    }\n }"
+def changed(name,patch,a,d):return {"sha":name,"filename":name,"status":"modified","additions":a,"deletions":d,"changes":a+d,"patch":patch,"blob_url":R,"raw_url":R}
+files=[changed("src/sync.rs",patch,3,1),changed("src/offline.rs","@@ -0,0 +1,40 @@\n"+"\n".join(f"+// 第 {i} 行" for i in range(1,41)),40,0),changed("tests/offline.rs","@@ -8,3 +8,4 @@ fn offline()\n     let app = app();\n+    app.disconnect();\n     app.sync();\n }",1,0)]
+# 同一个文件,只算后来的提交时差异不同。
+retry=changed("tests/offline.rs","@@ -9,2 +9,3 @@ fn offline()\n     app.disconnect();\n+    app.retry();\n     app.sync();",1,0)
 releases=[{"id":31,"tag_name":"v1.0.0","target_commitish":"main","name":"1.0","body":"## 更新\n\n- 新的同步流程\n- 修复冲突提示","draft":False,"prerelease":False,"html_url":R+"/releases/v1.0.0","created_at":t(200),"published_at":t(199),"author":user("mika"),"assets":[{"id":5,"name":"aurora-setup.exe","size":7340032,"download_count":128,"browser_download_url":R+"/d","content_type":"application/octet-stream","state":"uploaded","created_at":t(199),"updated_at":t(199),"uploader":user("mika")}],"upload_url":"https://uploads.github.com/repos/acme/aurora/releases/31/assets{?name,label}","immutable":False,"tarball_url":None,"zipball_url":None}]
 releases.append({**releases[0],"id":32,"tag_name":"v1.1.0","name":"1.1","body":"筹备中","draft":True,"published_at":None,"assets":[],"upload_url":releases[0]["upload_url"].replace("/31/","/32/")})
 def release(i):return [x for x in releases if x["id"]==int(i)][0]
@@ -45,17 +54,19 @@ def found(i):return [c for x in topics.values() for c in x["items"] if c["id"]==
 def inbox_author(n):return {"__typename":"User","login":n}
 def inbox_comments(k):return {"nodes":[{"viewerDidAuthor":c["user"]["login"]=="lilia","authorAssociation":c["author_association"],"author":inbox_author(c["user"]["login"])} for c in comments.get(k,[])]}
 def inbox_pull(p):
-    return {"repository":{"nameWithOwner":"acme/aurora"},"number":p["number"],"title":p["title"],"isDraft":p["draft"],"createdAt":p["created_at"],"updatedAt":p["updated_at"],"headRefName":p["head"]["ref"],"baseRefName":p["base"]["ref"],"headRefOid":head,"viewerDidAuthor":False,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":None,"author":inbox_author("mika"),"viewerLatestReview":None,"comments":inbox_comments(p["number"]),"reviewThreads":{"nodes":[{"isResolved":x["isResolved"]} for x in threads.values()]},"commits":{"nodes":[{"commit":{"committedDate":t(5),"statusCheckRollup":{"state":"SUCCESS","contexts":{"checkRunCountsByState":[{"state":"SUCCESS","count":2}],"statusContextCountsByState":[]}}}}]}}
+    return {"repository":{"nameWithOwner":"acme/aurora"},"number":p["number"],"title":p["title"],"isDraft":p["draft"],"createdAt":p["created_at"],"updatedAt":p["updated_at"],"headRefName":p["head"]["ref"],"baseRefName":p["base"]["ref"],"headRefOid":p["head"]["sha"],"viewerDidAuthor":False,"mergeable":"MERGEABLE" if p["mergeable"] else "CONFLICTING","mergeStateStatus":p["mergeable_state"].upper(),"reviewDecision":None,"author":{"__typename":p["user"]["type"],"login":p["user"]["login"].replace("[bot]","")},"viewerLatestReview":None,"comments":inbox_comments(p["number"]),"reviewThreads":{"nodes":[{"isResolved":x["isResolved"]} for x in threads.values() if p["number"]==7]},"commits":{"nodes":[{"commit":{"committedDate":t(5),"statusCheckRollup":{"state":"FAILURE" if p["mergeable_state"]=="unstable" else "SUCCESS","contexts":{"checkRunCountsByState":[{"state":"FAILURE" if p["mergeable_state"]=="unstable" else "SUCCESS","count":2}],"statusContextCountsByState":[]}}}}]}}
 def inbox_issue(i):return {"repository":{"nameWithOwner":"acme/aurora"},"number":i["number"],"title":i["title"],"createdAt":i["created_at"],"updatedAt":i["updated_at"],"viewerDidAuthor":False,"author":inbox_author(i["user"]["login"]),"comments":inbox_comments(i["number"])}
 def inbox_suite(r):return {"status":r["status"].upper(),"conclusion":r["conclusion"] and r["conclusion"].upper(),"updatedAt":r["updated_at"],"branch":{"name":r["head_branch"]},"workflowRun":{"databaseId":r["id"],"event":r["event"],"createdAt":r["created_at"],"workflow":{"databaseId":11,"name":"CI"}}}
 def graphql(q,v):
     opened=lambda xs:[x for x in xs.values() if x["state"]=="open"]
-    if "InboxPersonal" in q:return {"reviews":{"nodes":[inbox_pull(p) for p in opened(pulls)]},"assigned":{"nodes":[inbox_issue(i) for i in opened(issues)]}}
+    if "InboxPersonal" in q:return {"reviews":{"nodes":[inbox_pull(p) for p in opened(pulls) if p["number"]==7]},"assigned":{"nodes":[inbox_issue(i) for i in opened(issues)]}}
     if "InboxRepositories" in q:
         # 测试写下编号后,访客新开一个 Issue。
         ask=os.path.join(sys.argv[2],"ask")
         if os.path.exists(ask):n=int(open(ask).read());os.remove(ask);issues[n]=issue(n,f"访客的问题 {n}")
+        if note("bots") and 21 not in pulls:bots()
         return {f"r{k}":{"nameWithOwner":"acme/aurora","viewerPermission":"ADMIN","viewerCanAdminister":True,"defaultBranchRef":{"name":"main","target":{"history":{"nodes":[{"checkSuites":{"nodes":[inbox_suite(r) for r in runs if r["id"]!=902]}}]}}},"pullRequests":{"totalCount":len(opened(pulls)),"nodes":[inbox_pull(p) for p in opened(pulls)]},"issues":{"nodes":[inbox_issue(i) for i in opened(issues)]}} for k in range(len(v)//2)}
+    if "esolveReviewThread" in q:threads[v["threadId"]]["isResolved"]="unresolve" not in q;return {"thread":{"id":v["threadId"]}}
     if "addPullRequestReviewThreadReply" in q:
         x=threads[v["threadId"]];x["comments"].append(("lilia",v["body"]));return {"addPullRequestReviewThreadReply":{"comment":thread_comment(len(x["comments"]),x["comments"][-1])}}
     if "createDiscussion(" in q:topics[13]=topic(13,v["title"],v["body"],"lilia",[]);return {"createDiscussion":{"discussion":tview(topics[13])}}
@@ -81,6 +92,10 @@ def graphql(q,v):
     return {"repository":{"projectsV2":{"nodes":[]},"pullRequest":{"reviewDecision":"REVIEW_REQUIRED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewThreads":connection(nodes)}}}
 subscription={"mode":"participating"}
 created=[]
+def git(m,u,h,b):
+    env={**os.environ,"GIT_PROJECT_ROOT":note("repositories"),"GIT_HTTP_EXPORT_ALL":"1","REQUEST_METHOD":m,"PATH_INFO":"/"+u.path.split("/",2)[2],"QUERY_STRING":u.query,"CONTENT_TYPE":h.get("content-type",""),"CONTENT_LENGTH":str(len(b)),"HTTP_CONTENT_ENCODING":h.get("content-encoding",""),"GIT_PROTOCOL":h.get("git-protocol",""),"GIT_CONFIG_COUNT":"1","GIT_CONFIG_KEY_0":"safe.directory","GIT_CONFIG_VALUE_0":"*"}
+    head_,_,o=subprocess.run(["git","http-backend"],input=b,env=env,capture_output=True).stdout.partition(b"\r\n\r\n");code=re.search(rb"Status: (\d+)",head_)
+    return (code.group(1).decode() if code else "200"),re.search(rb"Content-Type: ([^\r]+)",head_,re.I).group(1).decode(),o
 def handle(host,m,path,q,body):
     if host=="github.com":
         if path=="/login/device/code":return 200,{"device_code":"dc","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":1}
@@ -146,14 +161,19 @@ def handle(host,m,path,q,body):
         if m=="PATCH":issues[k].update({a:([{"name":n,"color":"0e8a16","description":""} for n in b] if a=="labels" else [user(n) for n in b] if a=="assignees" else b) for a,b in body.items() if b is not None})
         return (200,issues[k]) if k in issues else (200,issue(k,pulls[k]["title"]))
     if r=="/pulls":return 200,[p for p in pulls.values() if p["state"]==st]
+    if r.startswith("/compare/"):return 200,{"status":"ahead","commits":[{"sha":"c1"*20,"commit":{"message":"离线时跳过远端比较\n\n说明"}},{"sha":head,"commit":{"message":"补充离线测试"}}],"files":[files[1],retry]}
+    if r.startswith("/git/refs/heads/") and m=="DELETE":return 204,""
     y=re.match(r"/pulls/(\d+)(/\w+)?$",r)
     if y:
         p=pulls[int(y.group(1))];s=y.group(2)
-        if s=="/merge":p.update(state="closed",merged=True,merged_at=t(0));return 200,{"sha":head,"merged":True,"message":"ok"}
+        if s=="/merge":
+            p.update(state="closed",merged=True,merged_at=t(0))
+            if p["number"]==22:pulls[23].update(mergeable=False,mergeable_state="dirty")
+            return 200,{"sha":head,"merged":True,"message":"ok"}
         if s=="/comments" and m=="POST":
             threads["T2"]={"id":"T2","isResolved":False,"isOutdated":False,"path":body["path"],"line":body["line"],"originalLine":body["line"],"diffSide":body["side"],"comments":[("lilia",body["body"])]}
             return 201,{"id":9,"node_id":"C9","body":body["body"],"user":user("lilia"),"created_at":t(0),"updated_at":t(0),"html_url":R,"path":body["path"],"line":body["line"],"side":body["side"],"commit_id":head}
-        if s=="/files":return 200,[{"sha":"x","filename":"src/sync.rs","status":"modified","additions":3,"deletions":1,"changes":4,"patch":patch,"blob_url":R,"raw_url":R}]
+        if s=="/files":return 200,files
         if s=="/reviews":
             if m=="POST":return 200,{"id":1,"user":user("lilia"),"body":"","state":"APPROVED","submitted_at":t(0),"html_url":R,"commit_id":head}
             return 200,[{"id":2,"node_id":"r2","user":user("rin"),"body":"思路没问题。","state":"COMMENTED","submitted_at":t(5),"html_url":R,"commit_id":head}]
@@ -199,12 +219,17 @@ def serve(c):
             while (a:=f.readline().decode().strip()):
                 k,v=a.split(':',1);h[k.lower()]=v.strip()
             b=f.read(int(h.get('content-length',0)));up=urlparse(u)
+            if host=="github.com" and ".git/" in up.path:
+                code,kind,o=git(m,up,h,b);print(code,m,host,u[:120],flush=True)
+                s.sendall(f"HTTP/1.1 {code} X\r\ncontent-type: {kind}\r\ncontent-length: {len(o)}\r\n\r\n".encode()+o);continue
             try:body=json.loads(b) if b else {}
             except Exception:body={}
             try:code,d=handle(host,m,up.path,parse_qs(up.query),body)
             except Exception as e:code,d=500,{"message":repr(e)}
             print(code,m,host,u[:120],flush=True)
             o=d if isinstance(d,bytes) else d.encode() if isinstance(d,str) else json.dumps(d).encode()
+            real=note("head")
+            if real:o=o.replace(head.encode(),real.encode())
             s.sendall(f"HTTP/1.1 {code} X\r\ncontent-type: application/json; charset=utf-8\r\nx-oauth-scopes: repo, workflow, notifications, read:org, user\r\ncontent-length: {len(o)}\r\n\r\n".encode()+o)
     except Exception as e:print("ERR",repr(e),flush=True)
 srv=socket.create_server(("127.0.0.1",int(sys.argv[1])))

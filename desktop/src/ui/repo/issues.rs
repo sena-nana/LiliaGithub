@@ -54,6 +54,7 @@ pub fn view(app: App, full_name: String) -> impl IntoView {
     let query = signal(String::new());
     kit::master_detail(kit::MasterDetail {
         app,
+        review: None,
         items,
         query,
         status: kit::list_status(list),
@@ -93,6 +94,8 @@ fn record(issue: &GitHubIssue) -> Record {
 }
 
 pub fn detail(app: App, full_name: String, number: u64, context: Option<Context>) -> impl IntoView {
+    // 重新读取会重建内容,写了一半的回复要留下。
+    let draft = signal(String::new());
     // 收件箱据此做决定,不使用上次保存的内容。
     let fresh = context.is_some();
     let data = {
@@ -187,7 +190,7 @@ pub fn detail(app: App, full_name: String, number: u64, context: Option<Context>
                 ),
                 conversation::markdown(app, issue.body.as_deref().unwrap_or_default()),
                 conversation::timeline(app, &full_name, &discussion.timeline),
-                conversation::reply(app, full_name.clone(), number),
+                conversation::reply(app, full_name.clone(), number, draft),
             )),
         ))
     })

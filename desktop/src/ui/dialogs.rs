@@ -13,9 +13,9 @@ use lilia_github_workspace::workspace as backend;
 use nana_ui::core::TypeRole;
 use nana_ui::icons_tabler as icons;
 use nana_ui::runtime::view::{
-    AnyView, IntoView, Signal, checkbox, column, computed, dynamic, resource, row, segmented,
-    segmented_option, select, signal, spawn_local, spinner, text_area, text_input, watch_effect,
-    when, widget,
+    AnyView, IntoProp, IntoView, Signal, checkbox, column, computed, dynamic, resource, row,
+    segmented, segmented_option, select, signal, spawn_local, spinner, text_area, text_input,
+    watch_effect, when, widget,
 };
 use nana_ui::runtime::{
     ConfirmDialog, ConfirmIntent, Dialog, FormField, SelectOption, StatusTone, Text,
@@ -113,9 +113,9 @@ fn confirm(app: App, confirmation: Confirmation) -> impl IntoView {
 /// 标题、正文、取消与一个主按钮。
 pub fn form(
     app: App,
-    title: &'static str,
+    title: impl Into<Arc<str>>,
     body: impl IntoView,
-    submit: &'static str,
+    submit: impl IntoProp<String>,
     ready: impl Fn() -> bool + Send + 'static,
     action: impl Fn() + Send + 'static,
 ) -> impl IntoView {

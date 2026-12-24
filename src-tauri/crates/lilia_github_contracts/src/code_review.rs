@@ -129,6 +129,24 @@ pub struct GitHubCreatePullRequestLineCommentRequest {
     pub start_side: Option<GitHubPullRequestDiffSide>,
 }
 
+/// 两个提交之间的改动。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubCommitComparison {
+    /// 后一个提交是在前一个上继续的,没有改写历史。
+    pub continuous: bool,
+    pub commits: Vec<GitHubComparedCommit>,
+    pub files: Vec<GitHubPullRequestChangedFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubComparedCommit {
+    pub sha: String,
+    /// 提交说明的第一行。
+    pub subject: String,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubReplyPullRequestReviewThreadRequest {

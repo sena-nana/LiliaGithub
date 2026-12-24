@@ -1,16 +1,21 @@
 //! 收件箱:左边是清单,右边直接处理选中的事项。
 
+use std::collections::HashSet;
+
 use lilia_github_contracts::inbox::{
-    InboxAction, InboxGroup, InboxItem, InboxMergeability, InboxPullRequest, InboxTarget,
+    InboxAction, InboxChecks, InboxGroup, InboxHandoff, InboxItem, InboxMergeability,
+    InboxPullRequest, InboxTarget,
 };
 use nana_ui::icons_tabler as icons;
 use nana_ui::runtime::view::{
-    AnyView, Computed, IntoView, Resource, callout, column, computed, dynamic, each, icon, row,
-    signal, untrack, watch_effect, when, widget,
+    AnyView, Computed, IntoView, Resource, callout, column, computed, dynamic, each, row, signal,
+    untrack, watch_effect, when, widget,
 };
 use nana_ui::runtime::{ActionMenu, Icon, StatusTone};
 
+use super::dependencies;
 use super::kit::{self, Loaded, Record};
+use super::repo::review::Review;
 use super::repo::{actions, issues, pulls};
 use super::repositories::menu_item;
 use crate::format::relative_time;
@@ -33,12 +38,19 @@ impl Context {
             .with(|entry| entry.as_ref().map(|entry| entry.items()[0].action))
     }
 
-    /// 清单所依据的最新提交。
-    pub fn head_sha(self) -> Option<String> {
+    /// LiliaCode 交回来的那次任务,以及现在的 PR。
+    pub fn handoff(self) -> Option<(InboxHandoff, InboxPullRequest)> {
         self.app.inbox_shown.with(|entry| {
-            let pull = entry.as_ref()?.items()[0].pull_request.as_ref()?;
-            Some(pull.head_sha.clone())
+            let item = &entry.as_ref()?.items()[0];
+            Some((item.handoff.clone()?, item.pull_request.clone()?))
         })
+    }
+
+    /// 内容读不到时仍然可以忽略或稍后处理。
+    pub fn fallback(self) -> AnyView {
+        kit::bar()
+            .children((kit::spacer(), self.controls()))
+            .into_any()
     }
 
     /// 放在详情标题旁边的「稍后」与「忽略」。
@@ -87,43 +99,6 @@ impl Context {
         })
         .into_any()
     }
-
-    /// PR 的检查、讨论与冲突。
-    pub fn facts(self) -> AnyView {
-        let shown = self.app.inbox_shown;
-        let pull = computed(move || {
-            shown.with(|entry| {
-                entry
-                    .as_ref()
-                    .and_then(|entry| entry.items()[0].pull_request.clone())
-            })
-        });
-        dynamic(pull, |pull: &Option<InboxPullRequest>| {
-            pull.as_ref().map_or_else(
-                || ().into_any(),
-                |pull| {
-                    kit::bar()
-                        .gap(16)
-                        .children(
-                            facts(pull)
-                                .into_iter()
-                                .map(|(glyph, tone, text)| {
-                                    row()
-                                        .gap(6)
-                                        .children((
-                                            icon(glyph).foreground(Some(kit::tone_color(tone))),
-                                            kit::meta(text),
-                                        ))
-                                        .into_any()
-                                })
-                                .collect::<Vec<_>>(),
-                        )
-                        .into_any()
-                },
-            )
-        })
-        .into_any()
-    }
 }
 
 /// 同 [`kit::loaded`];读取失败时仍然可以忽略或稍后处理。
@@ -136,42 +111,45 @@ where
     T: Send + Sync + 'static,
     V: IntoView,
 {
-    kit::loaded_or(
-        data,
-        move || inbox.map(|inbox| kit::bar().children((kit::spacer(), inbox.controls()))),
-        view,
-    )
+    kit::loaded_or(data, move || inbox.map(Context::fallback), view)
 }
 
-fn facts(pull: &InboxPullRequest) -> [(Icon, StatusTone, String); 3] {
-    let checks = pull.checks;
+pub type Fact = (Icon, StatusTone, String);
+
+/// 检查结果。
+pub fn check_fact(checks: InboxChecks) -> Fact {
     let total = checks.total();
+    if total == 0 {
+        (
+            icons::CIRCLE_MINUS,
+            StatusTone::Neutral,
+            "没有检查".to_owned(),
+        )
+    } else if checks.failed > 0 {
+        (
+            icons::CIRCLE_X,
+            StatusTone::Danger,
+            format!("检查失败 {} / {total}", checks.failed),
+        )
+    } else if checks.running > 0 {
+        (
+            icons::CLOCK,
+            StatusTone::Info,
+            format!("检查运行中 {} / {total}", checks.running),
+        )
+    } else {
+        (
+            icons::CIRCLE_CHECK,
+            StatusTone::Success,
+            format!("检查通过 {total} / {total}"),
+        )
+    }
+}
+
+/// 合并前要看的:检查、讨论、冲突。
+pub fn pull_facts(pull: &InboxPullRequest) -> [Fact; 3] {
     [
-        if total == 0 {
-            (
-                icons::CIRCLE_MINUS,
-                StatusTone::Neutral,
-                "没有检查".to_owned(),
-            )
-        } else if checks.failed > 0 {
-            (
-                icons::CIRCLE_X,
-                StatusTone::Danger,
-                format!("检查失败 {} / {total}", checks.failed),
-            )
-        } else if checks.running > 0 {
-            (
-                icons::CLOCK,
-                StatusTone::Info,
-                format!("检查运行中 {} / {total}", checks.running),
-            )
-        } else {
-            (
-                icons::CIRCLE_CHECK,
-                StatusTone::Success,
-                format!("检查通过 {total} / {total}"),
-            )
-        },
+        check_fact(pull.checks),
         if pull.unresolved_threads == 0 {
             (
                 icons::MESSAGE,
@@ -209,7 +187,7 @@ pub fn view(app: App) -> impl IntoView {
     let show_hidden = signal(false);
     let all = computed(move || {
         let items = app.inbox();
-        (entries(items.clone(), false), entries(items, true))
+        (app.listed(), entries(items, true))
     });
     let visible = computed(move || all.with(|(visible, _)| visible.clone()));
     let hidden = computed(move || all.with(|(_, hidden)| hidden.clone()));
@@ -325,17 +303,37 @@ pub fn view(app: App) -> impl IntoView {
             })
         })
     });
+    // 离开结果页之后就不再留着它。
+    watch_effect(move || {
+        if !matches!(target.get(), Some(Shown::Dependencies))
+            && app
+                .batch
+                .with_untracked(|batch| batch.as_ref().is_some_and(|batch| !batch.running))
+        {
+            app.batch.set(None);
+        }
+    });
     let context = Context { app };
+    let review = Review::default();
+    // 审查途中换了事项,例如合并之后,清单要回来。
+    watch_effect(move || {
+        if !matches!(
+            target.get(),
+            Some(Shown::Target(InboxTarget::PullRequest { .. }))
+        ) {
+            review.reset();
+        }
+    });
     kit::split(
         LIST_WIDTH,
-        list,
+        review.beside("返回收件箱", list),
         dynamic(target, move |target: &Option<Shown>| match target {
             None => ().into_any(),
-            Some(Shown::Dependencies) => dependencies(app, context).into_any(),
+            Some(Shown::Dependencies) => dependencies::view(app, context).into_any(),
             Some(Shown::Target(target)) => match target.clone() {
                 InboxTarget::Changes { repo_id } => local(app, context, repo_id).into_any(),
                 InboxTarget::PullRequest { full_name, number } => {
-                    pulls::detail(app, full_name, number, Some(context)).into_any()
+                    pulls::detail(app, full_name, number, review, Some(context)).into_any()
                 }
                 InboxTarget::Issue { full_name, number } => {
                     issues::detail(app, full_name, number, Some(context)).into_any()
@@ -401,21 +399,42 @@ fn notices(app: App) -> impl IntoView {
 
 fn section(app: App, label: &'static str, own: Computed<Vec<Entry>>) -> impl IntoView {
     let shown = app.inbox_shown;
+    let rows = computed(move || {
+        own.with(|own| {
+            own.iter()
+                .map(|entry| {
+                    let mut record = record_of(entry);
+                    if matches!(entry, Entry::Dependencies(_))
+                        && entry.group() == InboxGroup::Action
+                        && let Some(progress) = batch_progress(app)
+                    {
+                        record.title = "依赖更新".to_owned();
+                        record.detail = progress;
+                    }
+                    (entry.clone(), record)
+                })
+                .collect::<Vec<_>>()
+        })
+    });
     when(
         move || own.with(|own| !own.is_empty()),
         move || {
             column().gap(2).children((
                 kit::meta(move || format!("{label} · {}", own.with(Vec::len))),
                 each(
-                    own,
-                    |entry: &Entry| {
-                        let record = record_of(entry);
-                        (record.key, record.title, record.detail, record.trailing)
+                    rows,
+                    |(_, record): &(Entry, Record)| {
+                        (
+                            record.key.clone(),
+                            record.title.clone(),
+                            record.detail.clone(),
+                            record.trailing.clone(),
+                        )
                     },
-                    move |entry: Entry| {
+                    move |(entry, record): (Entry, Record)| {
                         let (key, target) = (entry.key(), entry.key());
                         // 从依赖更新里打开的单个 PR 仍然属于这一行。
-                        kit::record(&record_of(&entry))
+                        kit::record(&record)
                             .selected(move || {
                                 own.with(|own| {
                                     shown.with(|shown| {
@@ -447,6 +466,17 @@ fn section(app: App, label: &'static str, own: Computed<Vec<Entry>>) -> impl Int
     )
 }
 
+fn batch_progress(app: App) -> Option<String> {
+    app.batch.with(|batch| {
+        let batch = batch.as_ref()?;
+        Some(if batch.running {
+            format!("正在合并 {} / {}", batch.position(), batch.rows.len())
+        } else {
+            format!("已合并 {} · 跳过 {}", batch.merged(), batch.skipped())
+        })
+    })
+}
+
 fn record_of(entry: &Entry) -> Record {
     let item = &entry.items()[0];
     match entry {
@@ -475,9 +505,13 @@ fn record_of(entry: &Entry) -> Record {
                 key: entry.key(),
                 title: format!("依赖更新 {} 个", items.len()),
                 detail: match (item.group, ready) {
-                    (InboxGroup::Active, _) => "等待检查".to_owned(),
-                    (_, 0) => "需要看".to_owned(),
-                    (_, ready) => format!("{ready} 个可以合并"),
+                    (InboxGroup::Active, _) => {
+                        format!("{} 个仓库 · 等待检查", repository_count(items))
+                    }
+                    (_, 0) => format!("{} 个仓库 · 需要看", repository_count(items)),
+                    (_, ready) => {
+                        format!("{} 个仓库 · {ready} 个可以合并", repository_count(items))
+                    }
                 },
                 trailing: time(items.iter().map(|item| item.timestamp).max().unwrap_or(0)),
                 icon: icons::PACKAGE,
@@ -491,7 +525,12 @@ fn record_of(entry: &Entry) -> Record {
     }
 }
 
-fn short_name(repository: &str) -> &str {
+pub fn repository_count(items: &[InboxItem]) -> usize {
+    let names: HashSet<_> = items.iter().map(|item| &item.repository).collect();
+    names.len()
+}
+
+pub fn short_name(repository: &str) -> &str {
     repository.rsplit('/').next().unwrap_or(repository)
 }
 
@@ -612,51 +651,4 @@ fn local(app: App, context: Context, repo_id: String) -> impl IntoView {
         },
     )
     .grow()
-}
-
-fn dependencies(app: App, context: Context) -> impl IntoView {
-    let items = computed(move || {
-        app.inbox_shown
-            .with(|entry| entry.as_ref().map(|entry| entry.items().to_vec()))
-            .unwrap_or_default()
-    });
-    let part = move |label: &'static str, ready: bool| {
-        let own = computed(move || {
-            items.with(|items| {
-                items
-                    .iter()
-                    .filter(|item| (item.action == InboxAction::Merge) == ready)
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-        });
-        when(
-            move || own.with(|own| !own.is_empty()),
-            move || {
-                column().gap(4).children((
-                    kit::heading(move || format!("{label} · {}", own.with(Vec::len))),
-                    each(
-                        own,
-                        |item: &InboxItem| {
-                            (item.id.clone(), item.title.clone(), item.reason.clone())
-                        },
-                        move |item: InboxItem| {
-                            let entry = Entry::Single(Box::new(item));
-                            kit::record(&record_of(&entry))
-                                .on_activate(move || app.inbox_shown.set(Some(entry.clone())))
-                        },
-                    )
-                    .gap(2),
-                ))
-            },
-        )
-    };
-    kit::fill().children((
-        kit::bar().children((
-            kit::heading(move || format!("依赖更新 {} 个", items.with(Vec::len))),
-            kit::spacer(),
-            context.controls(),
-        )),
-        kit::scroll((part("可以合并", true), part("需要看", false))),
-    ))
 }

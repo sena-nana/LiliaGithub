@@ -21,6 +21,7 @@ use serde_json::Value;
 
 pub use self::rules::{build, conflict_pending, dirty_count};
 use crate::runtime::WorkspaceContext as AppHandle;
+use crate::workspace::checkouts;
 use crate::workspace::github::{
     build_client, github_headers, github_json, github_repo_api_url, github_require_token,
     github_send,
@@ -89,7 +90,7 @@ pub fn inbox_get_state(app: AppHandle) -> Result<InboxState, String> {
 fn state(app: &AppHandle, workspace: &str) -> Result<InboxState, String> {
     Ok(InboxState {
         marks: marks(app, workspace)?,
-        handoffs: recent_handoffs(app, now() - rules::HANDOFF_WINDOW)?,
+        handoffs: recent_handoffs(app, now() - rules::HANDOFF_RESULT_WINDOW)?,
     })
 }
 
@@ -232,7 +233,7 @@ fn take_news(
 // ---- 读取 GitHub ----
 
 /// 当前工作区管理的、没有隐藏的仓库。
-fn visible_repos(app: &AppHandle) -> Result<Vec<CachedRepoSummary>, String> {
+pub(super) fn visible_repos(app: &AppHandle) -> Result<Vec<CachedRepoSummary>, String> {
     let settings = load_settings(app)?;
     Ok(matching_startup_cache(app, &settings)?
         .repos_by_id
@@ -572,6 +573,7 @@ pub async fn inbox_watch(app: AppHandle) {
         let _ = fetch_stale_repos(&app);
         if ticks % TICKS_PER_REFRESH == 0 {
             let _ = inbox_refresh(app.clone()).await;
+            let _ = checkouts::sweep(app.clone()).await;
         }
     }
 }

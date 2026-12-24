@@ -484,3 +484,33 @@ pub(super) fn reply_to_review_thread(
         .ok_or_else(|| error.unwrap_or_else(|| "GitHub 未返回回复结果".to_string()))?;
     Ok(review_comment_from_graphql(comment))
 }
+
+pub(super) fn set_review_thread_resolved(
+    app: &AppHandle,
+    client: &Client,
+    token: &GitHubSession,
+    thread_id: &str,
+    resolved: bool,
+) -> Result<(), String> {
+    const FAILURE: &str = "更新 Pull Request 讨论失败";
+    let mutation = if resolved {
+        "resolveReviewThread"
+    } else {
+        "unresolveReviewThread"
+    };
+    let query = format!(
+        "mutation($threadId: ID!) {{ {mutation}(input: {{ threadId: $threadId }}) {{ thread {{ id }} }} }}"
+    );
+    let response = github_send(
+        app,
+        FAILURE,
+        github_headers(
+            client
+                .post(GRAPHQL_URL)
+                .json(&json!({ "query": query, "variables": { "threadId": thread_id } })),
+            Some(token),
+        ),
+    )?;
+    let result = github_json::<GraphQlResponse<serde_json::Value>>(FAILURE, response)?;
+    graph_ql_error(FAILURE, &result).map_or(Ok(()), Err)
+}

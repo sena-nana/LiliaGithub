@@ -154,14 +154,17 @@ pub struct InboxMark {
     pub marked_at: i64,
 }
 
-/// 交给 LiliaCode、还没有结果的任务。
+/// 最近交给 LiliaCode 的任务。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxHandoff {
+    pub id: String,
     pub repo_full_name: String,
     pub branch: String,
     pub pull_number: Option<u64>,
     pub run_id: Option<u64>,
+    /// 交出时 PR 的最新提交。
+    pub head_sha: Option<String>,
     pub created_at: i64,
 }
 
@@ -249,6 +252,8 @@ pub struct InboxItem {
     pub timestamp: i64,
     pub target: InboxTarget,
     pub pull_request: Option<InboxPullRequest>,
+    /// 交给 LiliaCode 之后有了新提交的那次任务。
+    pub handoff: Option<InboxHandoff>,
     /// 依赖更新机器人开的 PR。
     pub dependency_update: bool,
     /// 用户忽略了它,或还没到提醒时间。

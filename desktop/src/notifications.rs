@@ -172,6 +172,7 @@ mod tests {
             target,
             pull_request: None,
             dependency_update: false,
+            handoff: None,
             hidden: false,
         };
         let pull = |title| {

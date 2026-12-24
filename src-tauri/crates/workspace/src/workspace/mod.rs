@@ -1,5 +1,6 @@
 mod app_delivery_handoff;
 pub mod bulk;
+pub mod checkouts;
 pub mod code_review;
 pub mod conversations;
 pub mod file_browser;
