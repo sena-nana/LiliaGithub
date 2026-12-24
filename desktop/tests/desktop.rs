@@ -310,6 +310,13 @@ impl Screen {
             .collect()
     }
 
+    /// 对话框里的按钮排在页面上同名的按钮之后。
+    fn press_last(&mut self, label: &str) {
+        self.settle();
+        let last = self.count(label).saturating_sub(1);
+        self.press_nth(label, last);
+    }
+
     fn press_nth(&mut self, label: &str, index: usize) {
         self.settle();
         let node = self
@@ -706,6 +713,171 @@ fn the_palette_a_project_run_and_a_stash_work_from_the_window() {
     screen.press("文件");
     screen.press("README.md");
     screen.shot("44-file");
+}
+
+#[test]
+fn parts_of_a_file_are_staged_and_the_last_commit_is_amended() {
+    let _guard = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let sandbox = Sandbox::new("amend");
+    let work = sandbox.repository("aurora");
+    let remote = sandbox.path("aurora.git");
+    let lines = |change: &dyn Fn(usize) -> Option<&'static str>| -> String {
+        (1..=40)
+            .map(|line| change(line).map_or_else(|| format!("-- {line}\n"), str::to_owned))
+            .collect()
+    };
+    std::fs::write(work.join("a.sql"), lines(&|_| None)).unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "加入脚本"]);
+    git(&work, &["push", "-q"]);
+    let first = |line| (line == 5).then_some("-- 第五行\n");
+    let last = |line| (line == 35).then_some("-- 第三十五行\n");
+    std::fs::write(
+        work.join("a.sql"),
+        lines(&|line| first(line).or_else(|| last(line))),
+    )
+    .unwrap();
+    let Some(mut screen) = Screen::open(&sandbox) else {
+        return;
+    };
+    screen.open_repo("aurora", Tab::Changes);
+    screen.see("第 35 行");
+    assert_eq!(screen.count("暂存这段"), 2);
+    screen.shot("45-hunks");
+    screen.press_nth("暂存这段", 1);
+    screen.finish("暂存一段", |app| {
+        app.summary_untracked().unwrap().staged_count == 1
+    });
+    assert_eq!(git(&work, &["show", ":a.sql"]), lines(&last).trim());
+    screen.press("丢弃这段");
+    screen.see("丢弃这段改动");
+    screen.press("丢弃");
+    screen.finish("丢弃一段", |app| {
+        app.summary_untracked().unwrap().unstaged_count == 0
+    });
+    assert_eq!(
+        std::fs::read_to_string(work.join("a.sql")).unwrap(),
+        lines(&last)
+    );
+    screen.see("取消暂存这段");
+
+    // 改写已经推送的提交:默认不动远端。
+    screen.fill("提交说明", "写了一半");
+    screen.press("修改上次提交");
+    screen.finish("读取上次提交", |app| {
+        app.commit_message.get_untracked() == "加入脚本"
+    });
+    screen.see("并加入已暂存的 1 个文件");
+    screen.shot("46-amend");
+    // 取消时换回原先写的说明。
+    screen.press("修改上次提交");
+    assert_eq!(screen.app().commit_message.get_untracked(), "写了一半");
+    screen.press("修改上次提交");
+    screen.finish("再次勾选", |app| {
+        app.amending.with_untracked(Option::is_some)
+    });
+    let before = git(&work, &["rev-parse", "HEAD"]);
+    let parent = git(&work, &["rev-parse", "HEAD~1"]);
+    screen.fill("提交说明", "加入数据库脚本");
+    screen.press("修改提交");
+    screen.see("修改已经推送的提交");
+    screen.shot("47-amend-published");
+    screen.press("修改后强制推送");
+    screen.press_last("修改提交");
+    screen.finish("修改并推送", |app| {
+        app.amending.with_untracked(Option::is_none)
+    });
+    assert_eq!(git(&work, &["rev-parse", "HEAD~1"]), parent);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    assert_ne!(head, before);
+    assert_eq!(
+        git(&remote, &["rev-parse", "main"]),
+        head,
+        "{}",
+        notices(screen.app())
+    );
+    assert_eq!(git(&work, &["show", "HEAD:a.sql"]), lines(&last).trim());
+
+    // 别人推送了新的提交之后不再覆盖。没有改动时也能只改说明。
+    let seed = sandbox.path("seed-aurora");
+    git(&seed, &["pull", "-q", "--rebase"]);
+    sandbox.push_from_elsewhere("aurora", "NEWS.md", "新\n", "别人的提交");
+    let theirs = git(&remote, &["rev-parse", "main"]);
+    screen.press("修改上次提交");
+    screen.finish("读取上次提交", |app| {
+        app.amending.with_untracked(Option::is_some)
+    });
+    screen.shot("48-amend-clean");
+    screen.fill("提交说明", "又改一次");
+    screen.press("修改提交");
+    screen.see("修改已经推送的提交");
+    screen.press("修改后强制推送");
+    screen.press_last("修改提交");
+    screen.see("推送未完成");
+    screen.shot("49-amend-refused");
+    assert_eq!(git(&remote, &["rev-parse", "main"]), theirs);
+    assert_eq!(git(&work, &["log", "-1", "--format=%s"]), "又改一次");
+
+    // 别处又提交了一次:停止修改,但写好的说明和勾选之前的草稿都在。
+    screen.press("修改上次提交");
+    screen.finish("读取上次提交", |app| {
+        app.amending.with_untracked(Option::is_some)
+    });
+    screen.fill("提交说明", "写到一半的说明");
+    git(
+        &work,
+        &["commit", "-q", "--allow-empty", "-m", "终端里的提交"],
+    );
+    screen.app().refresh();
+    screen.finish("停止修改", |app| {
+        app.amending.with_untracked(Option::is_none)
+    });
+    assert_eq!(
+        screen.app().commit_message.get_untracked(),
+        "写到一半的说明\n\n写了一半"
+    );
+}
+
+#[test]
+fn code_is_searched_across_repositories_from_the_palette() {
+    let _guard = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let sandbox = Sandbox::new("search");
+    let aurora = sandbox.repository("aurora");
+    let borealis = sandbox.repository("borealis");
+    let body: String = (1..=60)
+        .map(|line| match line {
+            42 => "    if repo.Remote_changed() {\n".to_owned(),
+            line => format!("    // 第 {line} 行\n"),
+        })
+        .collect();
+    std::fs::write(aurora.join("src/sync.rs"), body).unwrap();
+    std::fs::write(borealis.join("watch.rs"), "fn remote_changed() {}\n").unwrap();
+    let Some(mut screen) = Screen::open(&sandbox) else {
+        return;
+    };
+    screen.shortcut("k");
+    screen.host.type_text(WINDOW, "remote_changed").unwrap();
+    screen.settle();
+    screen.shot("60-palette-search");
+    // 本地没有同名的命令和仓库,唯一的一项就是到搜索页继续找。
+    screen.key("Enter");
+    screen.see("2 个本地仓库,2 个文件");
+    screen.see("watch.rs");
+    screen.see("第 43 行");
+    screen.shot("61-search-code");
+    screen.press("fn remote_changed() {}");
+    screen.gone("第 43 行");
+    // 大写只找大写。
+    screen.fill("搜索内容", "Remote_changed");
+    screen.see("2 个本地仓库,1 个文件");
+    screen.press("Issue 与 PR");
+    screen.see("需要登录 GitHub");
+    screen.press("代码 1");
+    screen.press("打开仓库");
+    screen.wait("打开仓库", |app| {
+        app.summary_untracked()
+            .is_some_and(|repo| repo.name == "aurora")
+    });
 }
 
 #[test]
@@ -1126,6 +1298,47 @@ fn signing_in_opens_the_github_pages_and_their_actions_take_effect() {
     screen.press("任务");
     screen.press("重跑这个任务");
     screen.finish("重跑任务", |_| true);
+
+    screen.press("运行工作流");
+    screen.see("版本号");
+    screen.fill("版本号", "1.2.0");
+    screen.press("渠道");
+    screen.press("beta");
+    screen.press("只检查,不发布");
+    screen.shot("68-run-workflow");
+    // 仓库页里也有叫「运行」的标签页。
+    screen.press_last("运行");
+    screen.finish("运行工作流", |app| {
+        app.overlay.with_untracked(Option::is_none)
+    });
+    screen.see("手动发布");
+    screen.shot("69-workflow-started");
+
+    // 命令面板里直接找到 PR,或者带着同样的内容去搜索页。
+    screen.shortcut("k");
+    screen.host.type_text(WINDOW, "分隔").unwrap();
+    screen.wait("命令面板里的结果", |app| {
+        app.palette_hits.with_untracked(|hits| !hits.is_empty())
+    });
+    screen.settle();
+    screen.shot("84-palette-hits");
+    // 后来找到的排在上面,但不会挪动已经选中的一项。
+    screen.key("ArrowUp");
+    screen.key("Enter");
+    screen.wait("打开找到的条目", |app| {
+        matches!(app.tab.get_untracked(), Tab::Issues | Tab::PullRequests)
+    });
+    screen.shot("85-opened-hit");
+    screen.shortcut("k");
+    screen.host.type_text(WINDOW, "搜索").unwrap();
+    screen.settle();
+    screen.key("Enter");
+    screen.fill("搜索内容", "分隔");
+    screen.press("Issue 与 PR");
+    screen.wait("搜索 Issue 与 PR", |_| true);
+    screen.settle();
+    screen.shot("86-search-issues");
+    screen.press("aurora");
 
     screen.press("Releases");
     screen.see("aurora-setup.exe");

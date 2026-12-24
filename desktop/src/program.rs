@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use lilia_github_contracts::search::IssueSearchHit;
 use nana_ui::runtime::view::{entity_ref, widget, with_refs};
 use nana_ui::runtime::{
     ActionDescriptor, ActionRegistry, AppContext, CONTEXT_MODAL, CapturedStroke, CommandPalette,
@@ -17,6 +18,7 @@ use nana_ui_platform::host::WindowCommand;
 use nana_ui_platform::{WindowEvent, WindowId};
 
 use crate::state::{App, Overlay, RepoKey, Route, Tab};
+use crate::ui::search::{hit_place, hit_state};
 use crate::{host, ui};
 
 const PALETTE: &str = "palette.open";
@@ -26,11 +28,16 @@ const SYNC: &str = "repo.sync";
 const INBOX: &str = "go.inbox";
 const REPOSITORIES: &str = "go.repositories";
 const SETTINGS: &str = "go.settings";
+const SEARCH: &str = "go.search";
 const ADD_REPOSITORY: &str = "repo.add";
 const NEW_BRANCH: &str = "repo.branch";
 const SIGN_IN: &str = "account.sign-in";
 const REPO_PREFIX: &str = "repo:";
 const TAB_PREFIX: &str = "tab:";
+const HIT_PREFIX: &str = "hit:";
+const SEARCH_EVERYWHERE: &str = "search.everywhere";
+/// 面板里最多列出这么多 Issue 与 PR,其余的在搜索页看。
+const HIT_LIMIT: usize = 8;
 const RESULT_LIMIT: usize = 40;
 
 #[derive(Clone, Debug)]
@@ -66,10 +73,11 @@ fn commands() -> [(
     &'static str,
     &'static str,
     Option<&'static str>,
-); 9] {
+); 10] {
     [
         (INBOX, "收件箱", "前往", Some("1")),
         (REPOSITORIES, "全部仓库", "前往", Some("2")),
+        (SEARCH, "搜索", "前往", None),
         (SETTINGS, "设置", "前往", Some(",")),
         (REFRESH, "刷新", "操作", Some("r")),
         (COMMIT, "提交", "操作", Some("Enter")),
@@ -96,7 +104,7 @@ fn available(app: App, id: &str) -> bool {
                 && app.next_sync().is_some_and(|(step, _)| step.available())
         }
         NEW_BRANCH => local,
-        ADD_REPOSITORY | REPOSITORIES | INBOX => app.has_workspace_now(),
+        ADD_REPOSITORY | REPOSITORIES | INBOX | SEARCH => app.has_workspace_now(),
         SIGN_IN => !app.signed_in.get_untracked(),
         _ => true,
     }
@@ -118,12 +126,28 @@ fn run(app: App, id: &str) {
         }
         return;
     }
+    if id == SEARCH_EVERYWHERE {
+        app.search_text
+            .set(app.palette_query.get_untracked().trim().to_owned());
+        app.route.set(Route::Search);
+        return;
+    }
+    if let Some(index) = id.strip_prefix(HIT_PREFIX) {
+        let hit = app
+            .palette_hits
+            .with_untracked(|hits| hits.get(index.parse::<usize>().ok()?).cloned());
+        if let Some(hit) = hit {
+            app.open_hit(&hit);
+        }
+        return;
+    }
     if !available(app, id) {
         return;
     }
     match id {
         INBOX => app.route.set(Route::Inbox),
         REPOSITORIES => app.route.set(Route::Repositories),
+        SEARCH => app.route.set(Route::Search),
         SETTINGS => app.route.set(Route::Settings),
         REFRESH => app.refresh(),
         COMMIT => app.commit(false),
@@ -135,9 +159,10 @@ fn run(app: App, id: &str) {
     }
 }
 
-/// 面板内容:命令、当前仓库的页签、所有本地仓库。
-fn palette_items(app: App, query: &str) -> Vec<CommandPaletteItem> {
-    let query = query.trim().to_lowercase();
+/// 面板内容:命令、当前仓库的页签、所有本地仓库、Issue 与 PR,最后是到搜索页继续找。
+fn palette_items(app: App, query: &str, hits: &[IssueSearchHit]) -> Vec<CommandPaletteItem> {
+    let text = query.trim();
+    let query = text.to_lowercase();
     let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
     let mut items = Vec::new();
     for (id, label, category, key) in commands() {
@@ -175,7 +200,26 @@ fn palette_items(app: App, query: &str) -> Vec<CommandPaletteItem> {
         );
     });
     items.truncate(RESULT_LIMIT);
+    items.extend(hits.iter().take(HIT_LIMIT).enumerate().map(|(index, hit)| {
+        CommandPaletteItem::new(format!("{HIT_PREFIX}{index}"), hit.title.clone())
+            .category(hit_facts(hit))
+    }));
+    if !text.is_empty() && app.has_workspace_now() {
+        items.push(
+            CommandPaletteItem::new(SEARCH_EVERYWHERE, format!("在所有仓库里搜索「{text}」"))
+                .category("Issue、Pull Request 与代码"),
+        );
+    }
     items
+}
+
+fn hit_facts(hit: &IssueSearchHit) -> String {
+    let kind = if hit.pull_request {
+        "Pull Request"
+    } else {
+        "Issue"
+    };
+    format!("{kind} · {} · {}", hit_place(hit), hit_state(hit.state))
 }
 
 fn shortcut_text(key: &str) -> String {
@@ -226,13 +270,29 @@ impl Session {
         if self.palette.is_some() {
             return Ok(());
         }
-        let items = palette_items(self.app, "");
+        let app = self.app;
+        app.search_palette(String::new());
         let mounted = cx.mount_view_detached(self.document, || {
-            widget(CommandPalette::new("搜索仓库或命令", items).filtered_items(true)).on_cx(
-                |_, event: &CommandPaletteEvent, cx| {
+            let mut shown = String::new();
+            widget(CommandPalette::new("搜索仓库或命令", []).filtered_items(true))
+                .bind(move |view: &mut CommandPalette| {
+                    let query = app.palette_query.get();
+                    let items = app
+                        .palette_hits
+                        .with(|hits| palette_items(app, &query, hits));
+                    // 陆续找到的内容不挪动已经选中的一项。
+                    view.selected = view
+                        .items
+                        .get(view.selected)
+                        .filter(|_| query == shown)
+                        .and_then(|own| items.iter().position(|item| item.action == own.action))
+                        .unwrap_or(0);
+                    view.items = items;
+                    shown = query;
+                })
+                .on_cx(|_, event: &CommandPaletteEvent, cx| {
                     cx.dispatch_program_all(Message::Palette(event.clone()));
-                },
-            )
+                })
         })?;
         let palette = Entity::<CommandPalette>::from_stable_id(mounted.roots()[0]);
         cx.append_child(self.overlays, palette)?;
@@ -253,13 +313,7 @@ impl Session {
         match message {
             Message::OpenPalette => self.open_palette(cx)?,
             Message::Palette(CommandPaletteEvent::Search(query)) => {
-                if let Some(palette) = self.palette {
-                    let items = palette_items(self.app, &query);
-                    cx.update_component(palette, |view, _| {
-                        view.items = items;
-                        view.selected = 0;
-                    })?;
-                }
+                self.app.search_palette(query);
             }
             Message::Palette(CommandPaletteEvent::Select(action)) => {
                 self.close_palette(cx)?;

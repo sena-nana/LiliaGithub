@@ -2,22 +2,27 @@
 
 use std::sync::Arc;
 
+use lilia_github_contracts::commits::RepoHunkAction;
 use lilia_github_contracts::workspace::{
     RepoChange, RepoCommitResult, RepoConflictFile, RepoConflictOperation, RepoOperationResult,
     RepoStashDetail,
 };
-use lilia_github_workspace::workspace::repos;
+use lilia_github_workspace::workspace::{hunks, repos};
 use nana_ui::icons_tabler as icons;
 use nana_ui::runtime::view::{
-    AnyView, IntoView, Signal, checkbox, computed, dynamic, each_virtual, icon_button, resource,
-    row, signal, text_area, when, widget,
+    AnyView, Computed, IntoView, Signal, checkbox, column, computed, dynamic, each_virtual,
+    icon_button, resource, row, signal, text_area, untrack, when, widget,
 };
-use nana_ui::runtime::{ListItem, StatusTone};
+use nana_ui::runtime::{
+    Checkbox, DiffEvent, DiffHunk, DiffLineKind, DiffReviewActions, DiffView, LengthSpec, ListItem,
+    StatusTone, ToggleChanged,
+};
 
 use super::super::kit::{self, Loaded, loaded};
 use super::super::repositories::{menu_item, more_menu};
 use crate::state::{App, Outcome};
 
+const LIST_WIDTH: f32 = 340.0;
 const ROW_HEIGHT: f32 = 30.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -201,6 +206,10 @@ pub fn view(app: App) -> impl IntoView {
                         .children((
                             operation_bar(app),
                             kit::empty(icons::CIRCLE_CHECK, "没有未提交的改动", ""),
+                            // 与有改动时在同一个位置。
+                            column()
+                                .width(kit::px(LIST_WIDTH))
+                                .children(commit_box(app)),
                         ))
                         .into_any()
                 } else {
@@ -221,14 +230,14 @@ pub fn view(app: App) -> impl IntoView {
                     return list;
                 }
                 kit::split(
-                    340.0,
+                    LIST_WIDTH,
                     list,
                     dynamic(
                         current,
                         move |selection: &Option<Selection>| match selection {
                             None => kit::empty(icons::FILE_DIFF, "选择一个文件查看差异", ""),
                             Some(selection) => {
-                                detail(app, selection.clone(), move || stashes.refetch())
+                                detail(app, selection.clone(), selected, move || stashes.refetch())
                             }
                         },
                     )
@@ -259,7 +268,7 @@ impl std::hash::Hash for Row {
 fn entry(
     app: App,
     row_value: Row,
-    current: nana_ui::runtime::view::Computed<Option<Selection>>,
+    current: Computed<Option<Selection>>,
     selected: Signal<Option<Selection>>,
 ) -> AnyView {
     match row_value {
@@ -427,9 +436,42 @@ fn commit_box(app: App) -> impl IntoView {
         app.summary()
             .is_some_and(|summary| summary.conflict_count > 0)
     });
+    // 合并、变基进行到一半时,上次提交不是用户正在写的那一次。
+    let amendable = computed(move || {
+        app.detail.with(|detail| {
+            detail.as_ref().is_some_and(|detail| {
+                detail.conflicts.operation == RepoConflictOperation::None
+                    && !detail.commits.is_empty()
+            })
+        })
+    });
+    let amending = computed(move || app.amending.with(Option::is_some));
     let push_after = signal(false);
+    // 没有改动时也可以只修改上次提交的说明。
+    let writing = computed(move || pending.get() || amending.get());
+    let commit = move || {
+        kit::primary(
+            move || {
+                if amending.get() {
+                    return "修改提交".to_owned();
+                }
+                // 没有暂存任何文件时,提交按钮直接表示会提交全部。
+                match staged.get() {
+                    0 => "提交全部".to_owned(),
+                    count => format!("提交 {count} 个文件"),
+                }
+            },
+            icons::CHECK,
+        )
+        .disabled(move || {
+            app.busy.with(Option::is_some)
+                || app.commit_message.with(|message| message.trim().is_empty())
+                || app.nothing_to_amend()
+        })
+        .on_activate(move || app.commit(push_after.get_untracked()))
+    };
     when(
-        move || pending.get() && !conflicted.get(),
+        move || (pending.get() || amendable.get()) && !conflicted.get(),
         move || {
             widget(
                 nana_ui::runtime::Stack::column(0.0)
@@ -440,34 +482,80 @@ fn commit_box(app: App) -> impl IntoView {
                     ),
             )
             .children((
-                text_area()
-                    .label(Some(Arc::from("提交说明")))
-                    .placeholder("提交说明")
-                    .height(kit::px(72.0))
-                    .model(app.commit_message),
+                when(
+                    move || writing.get(),
+                    move || {
+                        text_area()
+                            .label(Some(Arc::from("提交说明")))
+                            .placeholder("提交说明")
+                            .height(kit::px(72.0))
+                            .model(app.commit_message)
+                    },
+                ),
+                when(
+                    move || amending.get(),
+                    move || {
+                        kit::meta(move || {
+                            let hash = app.amending.with(|amending| {
+                                amending
+                                    .as_ref()
+                                    .map(|amending| amending.commit.short_hash.clone())
+                                    .unwrap_or_default()
+                            });
+                            match staged.get() {
+                                0 => format!("改写 {hash}"),
+                                count => format!("改写 {hash},并加入已暂存的 {count} 个文件"),
+                            }
+                        })
+                    },
+                ),
                 kit::line().children((
-                    checkbox("提交后推送").model(push_after),
+                    column().gap(4).width(Some(LengthSpec::Shrink)).children((
+                        when(
+                            move || {
+                                writing.get()
+                                    && app.amending.with(|amending| {
+                                        amending
+                                            .as_ref()
+                                            .is_none_or(|it| it.commit.published.is_empty())
+                                    })
+                            },
+                            move || checkbox("提交后推送").model(push_after),
+                        ),
+                        when(
+                            move || amendable.get(),
+                            move || {
+                                checkbox("修改上次提交")
+                                    // 控件点击后先改自己;没能开始修改时要换回来。
+                                    .bind(move |view: &mut Checkbox| {
+                                        app.busy.with(|_| ());
+                                        view.checked = amending.get();
+                                    })
+                                    .disabled(move || app.busy.with(Option::is_some))
+                                    .on_change(move |event: &ToggleChanged| {
+                                        app.set_amending(event.checked);
+                                    })
+                            },
+                        ),
+                    )),
                     kit::spacer(),
-                    more_menu().children(menu_item("储藏全部改动", false, move || {
-                        app.operate(
-                            "储藏",
-                            |context, id| repos::repo_stash_save(context, id, None),
-                            |_| None,
-                        );
-                    })),
-                    // 没有暂存任何文件时,提交按钮直接表示会提交全部。
-                    kit::primary(
-                        move || match staged.get() {
-                            0 => "提交全部".to_owned(),
-                            count => format!("提交 {count} 个文件"),
+                    when(
+                        move || pending.get(),
+                        move || {
+                            more_menu().children(menu_item(
+                                "储藏全部改动",
+                                false,
+                                move || {
+                                    app.operate(
+                                        "储藏",
+                                        |context, id| repos::repo_stash_save(context, id, None),
+                                        |_| None,
+                                    );
+                                },
+                            ))
                         },
-                        icons::CHECK,
-                    )
-                    .disabled(move || {
-                        app.busy.with(Option::is_some)
-                            || app.commit_message.with(|message| message.trim().is_empty())
-                    })
-                    .on_activate(move || app.commit(push_after.get_untracked())),
+                    ),
+                    when(move || writing.get(), commit),
                 )),
             ))
         },
@@ -477,11 +565,13 @@ fn commit_box(app: App) -> impl IntoView {
 fn detail(
     app: App,
     selection: Selection,
+    selected: Signal<Option<Selection>>,
     reload: impl Fn() + Clone + Send + Sync + 'static,
 ) -> AnyView {
     if selection.group == Group::Stash {
         return stash(app, selection.path, reload).into_any();
     }
+    let own = selection.clone();
     let path = selection.path.clone();
     let group = selection.group;
     let patch = computed(move || {
@@ -528,14 +618,118 @@ fn detail(
             .into_any();
     }
     kit::fill()
-        .children((
-            heading,
-            dynamic(patch, |patch: &Option<String>| {
-                kit::scroll(super::unified(patch.as_deref().unwrap_or_default()))
-            })
-            .grow(),
-        ))
+        .children((heading, differences(app, own, selected, patch)))
         .into_any()
+}
+
+/// 文件的差异,可以按段暂存、取消暂存或丢弃。
+fn differences(
+    app: App,
+    selection: Selection,
+    selected: Signal<Option<Selection>>,
+    patch: Computed<Option<String>>,
+) -> impl IntoView {
+    let group = selection.group;
+    let own = selection.path.clone();
+    let untracked = computed(move || {
+        app.detail.with(|detail| {
+            detail
+                .iter()
+                .flat_map(|detail| &detail.changes)
+                .any(|change| change.path == own && change.untracked)
+        })
+    });
+    let hunks = computed(move || {
+        patch.with(|patch| {
+            DiffHunk::parse_unified(patch.as_deref().unwrap_or_default())
+                .into_iter()
+                .map(|hunk| DiffHunk::new(hunk_title(&hunk), hunk.lines))
+                .collect::<Vec<_>>()
+        })
+    });
+    // 没有纳入版本管理的文件和子模块只能整个处理。
+    let divisible = computed(move || {
+        !untracked.get()
+            && patch.with(|patch| {
+                patch.as_deref().is_some_and(|patch| {
+                    !patch
+                        .lines()
+                        .take_while(|line| !line.starts_with("@@ "))
+                        .any(|line| line.ends_with(" 160000"))
+                        // 链接与普通文件互换时是两份差异。
+                        && patch
+                            .lines()
+                            .filter(|line| line.starts_with("diff --git "))
+                            .count()
+                            < 2
+                })
+            })
+    });
+    let empty = computed(move || hunks.with(Vec::is_empty));
+    dynamic(
+        move || (empty.get(), divisible.get()),
+        move |(empty, divisible): &(bool, bool)| {
+            if *empty {
+                return kit::scroll(kit::paragraph("没有可显示的文本差异")).into_any();
+            }
+            let view = DiffView::new([]);
+            let view = match (*divisible, group) {
+                (false, _) => view.review_actions(false),
+                (true, Group::Staged) => view
+                    .review_actions(DiffReviewActions::HunkOnly)
+                    .accept_label("取消暂存这段")
+                    .allow_reject(false),
+                (true, _) => view
+                    .review_actions(DiffReviewActions::HunkOnly)
+                    .accept_label("暂存这段")
+                    .reject_label("丢弃这段"),
+            };
+            let selection = selection.clone();
+            // 只换内容,处理完一段后停在原来的位置。
+            kit::scroll(
+                kit::diff(view)
+                    .bind(move |view: &mut DiffView| view.hunks = hunks.get().into())
+                    .bind(move |view: &mut DiffView| view.disabled = app.busy.with(Option::is_some))
+                    .on(move |event: &DiffEvent| {
+                        let (hunk, action) = match event {
+                            DiffEvent::HunkAccepted { hunk } if group == Group::Staged => {
+                                (*hunk, RepoHunkAction::Unstage)
+                            }
+                            DiffEvent::HunkAccepted { hunk } => (*hunk, RepoHunkAction::Stage),
+                            DiffEvent::HunkRejected { hunk } => (*hunk, RepoHunkAction::Discard),
+                            _ => return,
+                        };
+                        // 同一个文件两边都有时,留在正在看的这一边。
+                        selected.set(Some(selection.clone()));
+                        let patch = untrack(|| patch.get()).unwrap_or_default();
+                        app.apply_hunk(selection.path.clone(), patch, hunk, action);
+                    }),
+            )
+            .into_any()
+        },
+    )
+    .grow()
+}
+
+/// `@@ -1,4 +1,5 @@ fn sync()` 写成「第 3 行 · fn sync()」。
+fn hunk_title(hunk: &DiffHunk) -> String {
+    let line = hunk
+        .lines
+        .iter()
+        .find(|line| line.kind != DiffLineKind::Context)
+        .and_then(|line| line.new_number.or(line.old_number))
+        .unwrap_or(1);
+    let place = hunk
+        .header
+        .splitn(3, "@@")
+        .nth(2)
+        .unwrap_or_default()
+        .trim();
+    if place.is_empty() {
+        format!("第 {line} 行")
+    } else {
+        format!("第 {line} 行 · {place}")
+    }
 }
 
 /// 两边内容并排对照,整个文件选一边;需要混合时到编辑器里改完再标记。
@@ -692,6 +886,18 @@ pub fn operation_outcome(
     }
 }
 
+pub fn commit_outcome(done: &str, result: &RepoCommitResult) -> Outcome {
+    match &result.push_result {
+        Some(push) if push.status != "success" => Outcome {
+            tone: StatusTone::Danger,
+            title: format!("{done},但推送未完成"),
+            detail: push.message.clone(),
+        },
+        Some(_) => Outcome::success(format!("{done}并推送")),
+        None => Outcome::success(done),
+    }
+}
+
 impl App {
     fn stage(self, files: Vec<String>) {
         self.operate(
@@ -734,9 +940,39 @@ impl App {
         );
     }
 
+    fn apply_hunk(self, path: String, patch: String, hunk: usize, action: RepoHunkAction) {
+        let apply = move || {
+            let (path, patch) = (path.clone(), patch.clone());
+            self.operate(
+                match action {
+                    RepoHunkAction::Stage => "暂存",
+                    RepoHunkAction::Unstage => "取消暂存",
+                    RepoHunkAction::Discard => "丢弃",
+                },
+                move |context, id| hunks::repo_apply_hunk(context, id, path, patch, hunk, action),
+                |()| None,
+            );
+        };
+        if action == RepoHunkAction::Discard {
+            self.confirm(
+                "丢弃这段改动",
+                "这段改动会从文件里去掉,无法撤销。",
+                "丢弃",
+                true,
+                apply,
+            );
+        } else {
+            apply();
+        }
+    }
+
     pub fn commit(self, push_after: bool) {
         let message = self.commit_message.get_untracked();
         if message.trim().is_empty() {
+            return;
+        }
+        if self.amending.with_untracked(Option::is_some) {
+            self.start_amend(push_after);
             return;
         }
         let (staged, all) = self.detail.with_untracked(|detail| {
@@ -769,15 +1005,7 @@ impl App {
             },
             move |result: &RepoCommitResult| {
                 self.commit_message.set(String::new());
-                Some(match &result.push_result {
-                    Some(push) if push.status != "success" => Outcome {
-                        tone: StatusTone::Danger,
-                        title: "已提交,但推送未完成".to_owned(),
-                        detail: push.message.clone(),
-                    },
-                    Some(_) => Outcome::success("已提交并推送"),
-                    None => Outcome::success("已提交"),
-                })
+                Some(commit_outcome("已提交", result))
             },
         );
     }

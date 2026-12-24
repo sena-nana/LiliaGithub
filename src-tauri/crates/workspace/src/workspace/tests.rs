@@ -326,7 +326,7 @@ fn launch_stop_returns_canonical_status_after_watcher_completion() {
     assert_eq!(launch_effect_counts(&app, &runtime, repo_id), effect_counts);
 }
 
-fn temp_dir(name: &str) -> PathBuf {
+pub(super) fn temp_dir(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("lilia-github-{name}-{}", now_millis()));
     fs::create_dir_all(&path).unwrap();
     path
@@ -449,7 +449,7 @@ fn macos_stop_launch_forces_stubborn_shell_process_group_to_exit() {
     fs::remove_dir_all(home).unwrap();
 }
 
-fn run_git(path: &Path, args: &[&str]) {
+pub(super) fn run_git(path: &Path, args: &[&str]) {
     let output = Command::new("git")
         .args(args)
         .current_dir(path)
@@ -463,7 +463,7 @@ fn run_git(path: &Path, args: &[&str]) {
     );
 }
 
-fn git_stdout(path: &Path, args: &[&str]) -> String {
+pub(super) fn git_stdout(path: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(args)
         .current_dir(path)
@@ -478,7 +478,7 @@ fn git_stdout(path: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-fn init_git_repo(path: &Path) {
+pub(super) fn init_git_repo(path: &Path) {
     fs::create_dir_all(path).unwrap();
     run_git(path, &["init"]);
     run_git(path, &["config", "user.email", "test@example.com"]);

@@ -4,15 +4,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nana_ui::SplitAxis;
-use nana_ui::core::{ButtonKind, ControlSize, SpacingStep, TypeRole};
+use nana_ui::core::{ButtonKind, ControlSize, SpacingStep, TypeRole, WhiteSpaceSpec};
 use nana_ui::runtime::view::{
     AnyView, Computed, El, EntityRef, IntoProp, IntoView, Resource, Signal, SplitPaneElExt, column,
     computed, dynamic, each_virtual, empty_state, entity_ref, icon, icon_button, row, search_input,
     segmented, segmented_option, signal, spinner, status_badge, untrack, watch_effect, widget,
 };
 use nana_ui::runtime::{
-    Button, Card, DiffView, Icon, LengthSpec, ListItem, ScrollAxes, ScrollView, SemanticColorRole,
-    SplitPane, SplitPaneModel, Stack, StatusTone, Text,
+    Button, Card, DiffView, Icon, LengthSpec, ListItem, NodeStyle, ScrollAxes, ScrollView,
+    SemanticColorRole, SplitPane, SplitPaneModel, Stack, StatusTone, Text,
 };
 
 use super::repo::review::Review;
@@ -461,6 +461,15 @@ pub fn facts(values: impl IntoIterator<Item = String>) -> El<Text> {
 
 pub fn wrap_row() -> El<Stack> {
     widget(Stack::row(0.0).gap_step(SpacingStep::Sm).wrap(true))
+}
+
+/// 等宽、不换行、保留空格的代码。
+pub fn code_style() -> NodeStyle {
+    let mut style = Text::new("").role(TypeRole::Meta).style;
+    let layout = Arc::make_mut(&mut style.layout);
+    layout.white_space = WhiteSpaceSpec::Pre;
+    layout.text_ext.font_family = Some("Cascadia Mono".to_owned());
+    style
 }
 
 /// 等宽的一行输出。

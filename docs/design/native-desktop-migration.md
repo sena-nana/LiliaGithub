@@ -37,6 +37,7 @@ desktop/                                  NanaUI 原生端
     dependencies.rs  依赖更新的标题解析与批量合并
     handoff.rs     交给 LiliaCode 的任务内容(纯函数)与投递
     workflow_graph.rs  工作流的任务依赖(纯函数)
+    workflow_inputs.rs  手动运行 workflow 的参数(纯函数)
     tray.rs        托盘菜单
     program.rs     窗口、快捷键、命令面板
     ui/            页面
@@ -101,6 +102,9 @@ desktop/                                  NanaUI 原生端
 | 逐行评论、回复审查讨论、编辑评论 | ✓ | ✓ |
 | 解决审查讨论、已看标记、检出 PR、合并后收尾 | — | ✓ |
 | 依赖更新批量合并 | — | ✓ |
+| 按段暂存、修改上次提交 | — | ✓ |
+| 手动运行 workflow | — | ✓ |
+| 跨仓库搜索代码、Issue 与 PR | — | ✓ |
 | GitHub Discussions | ✓ | ✓ |
 | Actions 日志、重跑、取消 | ✓ | ✓ |
 | Actions 产物预览、流程图 | ✓ | ✓ |

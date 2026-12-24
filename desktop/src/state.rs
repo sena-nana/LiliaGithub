@@ -8,10 +8,12 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use lilia_github_contracts::commits::RepoLastCommit;
 use lilia_github_contracts::error::AppError;
 use lilia_github_contracts::inbox::{
     InboxItem, InboxNotifications, InboxPullRequest, InboxRemote, InboxState,
 };
+use lilia_github_contracts::search::IssueSearchHit;
 use lilia_github_contracts::workspace::*;
 use lilia_github_workspace::runtime::WorkspaceContext;
 use lilia_github_workspace::workspace as backend;
@@ -33,6 +35,7 @@ const PREFERENCES: &str = "lilia-github-desktop.json";
 pub enum Route {
     Inbox,
     Repositories,
+    Search,
     Repo(RepoKey),
     Settings,
 }
@@ -131,6 +134,13 @@ pub struct Notice {
     pub detail: String,
 }
 
+/// 勾选「修改上次提交」后要改写的提交,以及原先写了一半的说明。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Amending {
+    pub commit: RepoLastCommit,
+    pub draft: String,
+}
+
 /// 等待确认的操作。确认后才执行 `action`。
 #[derive(Clone)]
 pub struct Confirmation {
@@ -177,6 +187,8 @@ pub struct App {
     /// 当前仓库上正在执行的操作名称;同一仓库同时只允许一个写操作。
     pub busy: Signal<Option<String>>,
     pub commit_message: Signal<String>,
+    /// 正在修改上次提交。
+    pub amending: Signal<Option<Amending>>,
 
     pub tasks: Signal<Vec<WorkspaceTask>>,
     pub launch_status: Signal<HashMap<String, ProjectLaunchStatus>>,
@@ -186,6 +198,11 @@ pub struct App {
     pub overlay: Signal<Option<Overlay>>,
     /// 快捷键请求打开命令面板。
     pub palette_requested: Signal<bool>,
+    pub palette_query: Signal<String>,
+    /// 命令面板里找到的 Issue 与 PR。
+    pub palette_hits: Signal<Vec<IssueSearchHit>>,
+    /// 搜索页的内容。离开后再回来仍在。
+    pub search_text: Signal<String>,
     pub appearance: Signal<ThemeAppearance>,
     /// 每次加一,GitHub 列表据此重新读取。
     pub refresh_tick: Signal<u64>,
@@ -263,6 +280,7 @@ impl App {
             detail_error: signal(None),
             busy: signal(None),
             commit_message: signal(String::new()),
+            amending: signal(None),
             tasks: signal(Vec::new()),
             launch_status: signal(HashMap::new()),
             in_tray: signal(false),
@@ -277,6 +295,9 @@ impl App {
             confirming: signal(false),
             overlay: signal(None),
             palette_requested: signal(false),
+            palette_query: signal(String::new()),
+            palette_hits: signal(Vec::new()),
+            search_text: signal(String::new()),
             appearance: signal(ThemeAppearance::Dark),
             refresh_tick: signal(0),
         };
@@ -434,6 +455,14 @@ impl App {
             id: self.next_id(),
             view: Arc::new(move |app| view(app).into_any()),
         })));
+    }
+
+    /// 正在显示的表单。等待结束后用它判断用户是不是已经离开。
+    pub fn sheet(self) -> Option<u64> {
+        self.overlay.with_untracked(|overlay| match overlay {
+            Some(Overlay::Sheet(sheet)) => Some(sheet.id),
+            _ => None,
+        })
     }
 
     // ---- 文件对话框 ----
@@ -682,6 +711,7 @@ impl App {
         self.detail.set(None);
         self.detail_error.set(None);
         self.commit_message.set(String::new());
+        self.amending.set(None);
         self.route.set(route);
         if let RepoKey::Local(id) = key {
             self.reload_detail();
@@ -785,6 +815,7 @@ impl App {
                     self.detail_error.set(None);
                     self.apply_summary(detail.summary.clone());
                     self.detail.set(Some(detail));
+                    self.check_amending();
                 }
                 Err(message) => self.detail_error.set(Some(message)),
             }
@@ -799,7 +830,8 @@ impl App {
                 self.scan(backend::repos::workspace_refresh_repos, handled);
             }
             Route::Repo(_) => self.reload_detail(),
-            Route::Settings => {}
+            // 搜索页跟着下面的计数重新读取。
+            Route::Settings | Route::Search => {}
         }
         self.refresh_tick.update(|tick| *tick += 1);
     }

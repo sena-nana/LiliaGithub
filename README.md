@@ -83,7 +83,7 @@ The list below is generated from the project's canonical feature-status data. On
 - [x] GitHub device-code authorization and system keychain credential reuse.
 - [x] Conflict, failed-sync, and multi-step recovery guidance inside the app.
 - [ ] Background remote checks for every repository. `M1`
-- [ ] Hunk staging and amending the last commit. `M4`
+- [x] Hunk staging and amending the last commit.
 
 ### GitHub Project And Collaboration View
 
@@ -102,8 +102,8 @@ The list below is generated from the project's canonical feature-status data. On
 - [x] Actions run cancellation (native app).
 - [x] Pull request checkout, review thread resolution, and merging with check results in view.
 - [x] Batch merging of dependency update pull requests across repositories.
-- [ ] Manual Actions workflow dispatch. `M4`
-- [ ] Issue and pull request search across repositories. `M4`
+- [x] Manual Actions workflow dispatch.
+- [x] Code, issue, and pull request search across repositories.
 
 ### Personal Workspace
 

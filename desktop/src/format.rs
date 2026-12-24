@@ -1,5 +1,6 @@
 //! 时间与数量的短文案。
 
+use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now_seconds() -> i64 {
@@ -10,7 +11,7 @@ pub fn now_seconds() -> i64 {
 
 /// GitHub 返回的 UTC 时间(`2026-01-02T03:04:05Z`)换成 Unix 秒。
 pub fn parse_github_time(value: &str) -> Option<i64> {
-    let part = |range: std::ops::Range<usize>| value.get(range)?.parse::<i64>().ok();
+    let part = |range: Range<usize>| value.get(range)?.parse::<i64>().ok();
     if !value.ends_with('Z') {
         return None;
     }
@@ -104,9 +105,46 @@ pub fn file_size(bytes: u64) -> String {
     format!("{size:.1} {}", UNITS[unit])
 }
 
+/// `query` 在 `text` 里出现的位置(字节)。查找内容全小写时不区分大小写。
+pub fn occurrences(text: &str, query: &str) -> Vec<Range<usize>> {
+    let ignore_case = !query.chars().any(char::is_uppercase);
+    let same = |a: char, b: char| a == b || ignore_case && a.to_lowercase().eq(b.to_lowercase());
+    let mut found = Vec::new();
+    let mut from = 0;
+    while !query.is_empty() && from < text.len() {
+        let mut rest = text[from..].chars();
+        if query
+            .chars()
+            .all(|wanted| rest.next().is_some_and(|own| same(own, wanted)))
+        {
+            let end = text.len() - rest.as_str().len();
+            found.push(from..end);
+            from = end;
+        } else {
+            from += text[from..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn occurrences_follow_the_case_rule_and_stay_on_characters() {
+        let found = |text: &str, query: &str| {
+            occurrences(text, query)
+                .into_iter()
+                .map(|range| text[range].to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found("同步 Sync sync", "sync"), ["Sync", "sync"]);
+        assert_eq!(found("Sync sync", "Sync"), ["Sync"]);
+        assert_eq!(found("先同步,再同步", "同步"), ["同步", "同步"]);
+        assert_eq!(found("aaa", "aa"), ["aa"]);
+        assert!(found("abc", "").is_empty());
+    }
 
     #[test]
     fn github_time_round_trips_through_the_calendar() {

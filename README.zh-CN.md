@@ -83,7 +83,7 @@ LiliaGithub 聚焦 GitHub 工作区周边的仓库操作。它通过 LiliaUI 使
 - [x] GitHub 设备码授权和系统钥匙串凭证复用。
 - [x] 应用内冲突、同步失败和多步骤恢复指引。
 - [ ] 后台检查所有仓库的远端更新。 `M1`
-- [ ] 按段暂存和修改上次提交。 `M4`
+- [x] 按段暂存和修改上次提交。
 
 ### GitHub 项目和协作视图
 
@@ -102,8 +102,8 @@ LiliaGithub 聚焦 GitHub 工作区周边的仓库操作。它通过 LiliaUI 使
 - [x] 取消 Actions 运行(原生端)。
 - [x] PR 检出到本地、解决审查讨论，以及结合检查结果的合并。
 - [x] 跨仓库批量合并依赖更新 PR。
-- [ ] 手动触发 Actions workflow。 `M4`
-- [ ] 跨仓库搜索 Issue 和 Pull Request。 `M4`
+- [x] 手动触发 Actions workflow。
+- [x] 跨仓库搜索代码、Issue 和 Pull Request。
 
 ### 个人工作区
 

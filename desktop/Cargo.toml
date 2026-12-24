@@ -25,7 +25,7 @@ test = false
 [dependencies]
 lilia_github_contracts = { path = "../src-tauri/crates/lilia_github_contracts" }
 lilia_github_workspace = { path = "../src-tauri/crates/workspace", default-features = false }
-nana-ui = { git = "https://github.com/sena-nana/NanaUI.git", rev = "9626ed2a6551a106ab58e313f61cd0981773756c", default-features = false, features = [
+nana-ui = { git = "https://github.com/sena-nana/NanaUI.git", rev = "4d3da6ec974e7b1828f56c2bc92c31bd88d0f3ea", default-features = false, features = [
   "bundled-fonts",
   "calendar",
   "diff-view",
@@ -35,18 +35,18 @@ nana-ui = { git = "https://github.com/sena-nana/NanaUI.git", rev = "9626ed2a6551
   "rich-text",
   "view-macro",
 ] }
-nana-ui-platform = { git = "https://github.com/sena-nana/NanaUI.git", rev = "9626ed2a6551a106ab58e313f61cd0981773756c", default-features = false }
+nana-ui-platform = { git = "https://github.com/sena-nana/NanaUI.git", rev = "4d3da6ec974e7b1828f56c2bc92c31bd88d0f3ea", default-features = false }
 open = "5"
 serde_json = "1"
 serde_yaml_ng = "0.10"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
-nana-ui-devtools = { git = "https://github.com/sena-nana/NanaUI.git", rev = "9626ed2a6551a106ab58e313f61cd0981773756c", features = ["headless-host", "components"] }
+nana-ui-devtools = { git = "https://github.com/sena-nana/NanaUI.git", rev = "4d3da6ec974e7b1828f56c2bc92c31bd88d0f3ea", features = ["headless-host", "components"] }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [build-dependencies]
-nana-app-icon = { git = "https://github.com/sena-nana/NanaUI.git", rev = "9626ed2a6551a106ab58e313f61cd0981773756c", default-features = false, features = ["embed"] }
+nana-app-icon = { git = "https://github.com/sena-nana/NanaUI.git", rev = "4d3da6ec974e7b1828f56c2bc92c31bd88d0f3ea", default-features = false, features = ["embed"] }
 
 [profile.dev]
 debug = "line-tables-only"

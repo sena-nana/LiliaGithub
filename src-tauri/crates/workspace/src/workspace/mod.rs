@@ -1,3 +1,4 @@
+pub mod amend;
 mod app_delivery_handoff;
 pub mod bulk;
 pub mod checkouts;
@@ -7,6 +8,7 @@ pub mod file_browser;
 pub mod github;
 pub mod github_discussions;
 pub mod home_attention;
+pub mod hunks;
 pub mod inbox;
 pub mod launch;
 pub mod launch_tray;
@@ -17,12 +19,14 @@ pub(crate) mod readme;
 pub mod refresh;
 pub(crate) mod repo_guard;
 pub mod repos;
+pub mod search;
 pub mod settings;
 mod shared;
 pub mod storage;
 pub mod system;
 pub mod tasks;
 pub(crate) mod watcher;
+pub mod workflow_dispatch;
 
 use crate::runtime::WorkspaceContext as AppHandle;
 use operations::{run_operation, OperationKind, OperationSpec, VisibleOperation};

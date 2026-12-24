@@ -1,3 +1,4 @@
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Component, Path};
 use std::process::{Command, Stdio};
 
@@ -32,6 +33,8 @@ fn configure_background_command(command: &mut Command) {
         command.creation_flags(CREATE_NO_WINDOW);
     }
 }
+
+const MAX_LINE_BYTES: u64 = 64 * 1024;
 
 pub const GIT_PROCESS_MARKER: &str = "\n<!--lilia-git-process-->\n";
 
@@ -150,6 +153,77 @@ pub fn git_command_detailed(
     args: &[&str],
     auth_header: Option<&str>,
 ) -> Result<String, GitCommandError> {
+    run_git(repo_path, args, auth_header, None)
+        .map(|output| String::from_utf8_lossy(&output).to_string())
+}
+
+/// 不经过文本转换的输出。补丁里可能有任意编码的内容。
+pub fn git_command_bytes(repo_path: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    run_git(repo_path, args, None, None).map_err(String::from)
+}
+
+/// 从标准输入读取内容的命令,例如 `git apply -`。
+pub fn git_command_with_input(
+    repo_path: &Path,
+    args: &[&str],
+    input: &[u8],
+) -> Result<(), String> {
+    run_git(repo_path, args, None, Some(input))
+        .map(|_| ())
+        .map_err(String::from)
+}
+
+/// 逐行读取输出,`each` 返回假时停止命令。用于结果可能非常多的搜索。
+///
+/// 返回命令的退出码;提前停止时为空。
+pub fn git_command_lines(
+    repo_path: &Path,
+    args: &[&str],
+    mut each: impl FnMut(&[u8]) -> bool,
+) -> Result<Option<i32>, GitCommandError> {
+    let mut command = Command::new("git");
+    command
+        .args(args)
+        .current_dir(repo_path)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    configure_background_command(&mut command);
+    let spawn_error = |error| GitCommandError::from_spawn(args, error);
+    let mut child = command.spawn().map_err(spawn_error)?;
+    let mut output = BufReader::new(child.stdout.take().expect("已经接管标准输出"));
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        // 压缩过的文件一行可能有几十 MB,只需要开头。
+        let read = read_line(&mut output, &mut line, MAX_LINE_BYTES).map_err(spawn_error)?;
+        if read == 0 {
+            return child.wait().map(|status| status.code()).map_err(spawn_error);
+        }
+        if !each(line.strip_suffix(b"\n").unwrap_or(&line)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+    }
+}
+
+/// 读取一行,只保留开头的 `limit` 个字节。
+pub fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>, limit: u64) -> io::Result<usize> {
+    let read = reader.by_ref().take(limit).read_until(b'\n', line)?;
+    if read as u64 == limit && !line.ends_with(b"\n") {
+        reader.skip_until(b'\n')?;
+    }
+    Ok(read)
+}
+
+fn run_git(
+    repo_path: &Path,
+    args: &[&str],
+    auth_header: Option<&str>,
+    input: Option<&[u8]>,
+) -> Result<Vec<u8>, GitCommandError> {
     let mut command = Command::new("git");
     command
         .args(args)
@@ -164,9 +238,25 @@ pub fn git_command_detailed(
             .env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader")
             .env("GIT_CONFIG_VALUE_0", header);
     }
-    let output = command
-        .output()
+    command.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    let mut child = command
+        .spawn()
         .map_err(|error| GitCommandError::from_spawn(args, error))?;
+    let writer = input.zip(child.stdin.take());
+    let output = std::thread::scope(|scope| {
+        if let Some((input, mut stdin)) = writer {
+            // 命令提前退出时写入会失败,原因由退出状态和输出说明。
+            scope.spawn(move || {
+                let _ = stdin.write_all(input);
+            });
+        }
+        child.wait_with_output()
+    })
+    .map_err(|error| GitCommandError::from_spawn(args, error))?;
     if !output.status.success() {
         return Err(GitCommandError::from_output(
             args,
@@ -175,7 +265,7 @@ pub fn git_command_detailed(
             output.status.code().unwrap_or(-1),
         ));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    Ok(output.stdout)
 }
 
 pub fn git_command_lossy(repo_path: &Path, args: &[&str]) -> Option<String> {
@@ -312,22 +402,54 @@ pub fn run_push(path: &Path, auth_header: Option<&str>) -> Result<(), String> {
     .map_err(|error| map_remote_git_error(path, error))
 }
 
+/// `replaces` 是远端分支此刻应当停在的提交:只有确实如此时才用新的历史替换它。
 pub fn run_push_remote(
     path: &Path,
     remote: &str,
     target_branch: &str,
     set_upstream: bool,
+    replaces: Option<&str>,
     auth_header: Option<&str>,
 ) -> Result<(), GitCommandError> {
     let refspec = format!("HEAD:refs/heads/{target_branch}");
+    let lease =
+        replaces.map(|commit| format!("--force-with-lease=refs/heads/{target_branch}:{commit}"));
     let mut args = vec!["push"];
+    args.extend(lease.as_deref());
     if set_upstream {
         args.push("--set-upstream");
     }
     args.extend(["--", remote, refspec.as_str()]);
     git_command_detailed(path, &args, auth_header)
         .map(|_| ())
-        .map_err(|error| map_named_remote_git_error_detailed(path, remote, error))
+        .map_err(|error| {
+            if replaces.is_some_and(|commit| {
+                remote_has_moved(path, remote, target_branch, commit, auth_header)
+            }) {
+                return GitCommandError {
+                    message: format!("{remote}/{target_branch} 上有新的提交，没有覆盖"),
+                    ..error
+                };
+            }
+            map_named_remote_git_error_detailed(path, remote, error)
+        })
+}
+
+/// 直接看远端的引用,不依赖随系统语言变化的 git 输出。
+fn remote_has_moved(
+    path: &Path,
+    remote: &str,
+    branch: &str,
+    commit: &str,
+    auth_header: Option<&str>,
+) -> bool {
+    let name = format!("refs/heads/{branch}");
+    git_command(path, &["ls-remote", "--", remote, &name], auth_header).is_ok_and(|found| {
+        found
+            .split_whitespace()
+            .next()
+            .is_some_and(|tip| tip != commit)
+    })
 }
 
 fn git_config_value(path: &Path, key: &str) -> Option<String> {
@@ -749,8 +871,8 @@ mod tests {
             &["remote", "add", "mirror", mirror.to_string_lossy().as_ref()],
         );
 
-        run_push_remote(&repo, "primary", "main", true, None).unwrap();
-        run_push_remote(&repo, "mirror", "main", false, None).unwrap();
+        run_push_remote(&repo, "primary", "main", true, None, None).unwrap();
+        run_push_remote(&repo, "mirror", "main", false, None, None).unwrap();
 
         assert_eq!(
             run_test_git(

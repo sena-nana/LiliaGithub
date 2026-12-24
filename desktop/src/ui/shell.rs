@@ -19,7 +19,7 @@ use nana_ui::runtime::{
 };
 
 use super::repositories::{menu_item, more_menu};
-use super::{dialogs, inbox, kit, repo, repositories, settings};
+use super::{dialogs, inbox, kit, repo, repositories, search, settings};
 use crate::program::Message;
 use crate::state::{App, Notice, Overlay, RepoKey, Route, Tab};
 use crate::sync::marks;
@@ -73,6 +73,7 @@ fn main(app: App) -> impl IntoView {
                 _ if !has_workspace => welcome(app).into_any(),
                 Route::Inbox => inbox::view(app).into_any(),
                 Route::Repositories => repositories::view(app).into_any(),
+                Route::Search => search::view(app).into_any(),
             }
         },
     )

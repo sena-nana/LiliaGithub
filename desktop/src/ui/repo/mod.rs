@@ -1,6 +1,7 @@
 //! 单个仓库:头部一个主操作,下面是带文字的页签。
 
 pub mod actions;
+mod amend;
 mod branches;
 mod changes;
 pub mod conversation;
@@ -13,6 +14,7 @@ pub mod pulls;
 mod releases;
 pub mod review;
 mod run;
+mod run_workflow;
 
 use std::sync::Arc;
 
@@ -274,15 +276,6 @@ fn tabs(app: App, all: Vec<Tab>) -> impl IntoView {
 }
 
 // ---- 差异 ----
-
-/// 一段统一格式的差异。没有文本差异(二进制、仅改名)时如实说明。
-fn unified(patch: &str) -> AnyView {
-    let hunks = DiffHunk::parse_unified(patch);
-    if hunks.is_empty() {
-        return kit::paragraph("没有可显示的文本差异").into_any();
-    }
-    kit::diff(DiffView::new(hunks).review_actions(false)).into_any()
-}
 
 /// 提交与储藏共用的文件差异列表。
 fn file_changes(files: Vec<FileChange>) -> impl IntoView {

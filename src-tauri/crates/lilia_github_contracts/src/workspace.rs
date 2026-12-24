@@ -2232,6 +2232,15 @@ pub struct GitHubWorkflowDefinition {
     pub content: String,
 }
 
+/// 某个分支上的 workflow 定义,用来选择手动运行哪一个。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubBranchWorkflows {
+    /// 没有指定分支时是仓库的默认分支。
+    pub branch: String,
+    pub workflows: Vec<GitHubWorkflowDefinition>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubWorkflowRunDetail {

@@ -151,7 +151,7 @@ pub fn panel(
 }
 
 /// 并排的两个字段,各占一半宽度。
-fn pair(first: impl IntoView, second: impl IntoView) -> impl IntoView {
+pub fn pair(first: impl IntoView, second: impl IntoView) -> impl IntoView {
     let half = |view: AnyView| {
         column()
             .width(kit::px(0.0))
@@ -163,7 +163,7 @@ fn pair(first: impl IntoView, second: impl IntoView) -> impl IntoView {
         .children((half(first.into_any()), half(second.into_any())))
 }
 
-pub fn field(label: &'static str, control: impl IntoView) -> impl IntoView {
+pub fn field(label: impl Into<Arc<str>>, control: impl IntoView) -> impl IntoView {
     widget(FormField::new(label)).control(control)
 }
 
@@ -205,20 +205,18 @@ pub fn optional(value: Signal<String>) -> Option<String> {
 
 /// 从固定选项里选一个。选项是「值、显示文字」。
 pub fn choice(
-    label: &'static str,
+    label: impl Into<Arc<str>>,
     options: Vec<(String, String)>,
     value: Signal<Option<Arc<str>>>,
 ) -> impl IntoView {
+    let label = label.into();
     let options: Vec<_> = options
         .into_iter()
         .map(|(value, label)| SelectOption::new(value, label))
         .collect();
     field(
-        label,
-        select()
-            .label(Some(Arc::from(label)))
-            .options(options)
-            .model(value),
+        Arc::clone(&label),
+        select().label(Some(label)).options(options).model(value),
     )
 }
 

@@ -67,8 +67,7 @@
         },
         {
           "id": "partial-commits",
-          "complete": false,
-          "milestone": "M4",
+          "complete": true,
           "text": {
             "en": "Hunk staging and amending the last commit.",
             "zh-CN": "按段暂存和修改上次提交。"
@@ -205,8 +204,7 @@
         },
         {
           "id": "actions-dispatch",
-          "complete": false,
-          "milestone": "M4",
+          "complete": true,
           "text": {
             "en": "Manual Actions workflow dispatch.",
             "zh-CN": "手动触发 Actions workflow。"
@@ -214,11 +212,10 @@
         },
         {
           "id": "cross-repository-search",
-          "complete": false,
-          "milestone": "M4",
+          "complete": true,
           "text": {
-            "en": "Issue and pull request search across repositories.",
-            "zh-CN": "跨仓库搜索 Issue 和 Pull Request。"
+            "en": "Code, issue, and pull request search across repositories.",
+            "zh-CN": "跨仓库搜索代码、Issue 和 Pull Request。"
           }
         }
       ]

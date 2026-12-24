@@ -6,5 +6,6 @@ pub mod inbox;
 pub mod kit;
 pub mod repo;
 pub mod repositories;
+pub mod search;
 pub mod settings;
 pub mod shell;

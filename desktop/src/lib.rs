@@ -13,3 +13,4 @@ pub mod sync;
 pub mod tray;
 pub mod ui;
 pub mod workflow_graph;
+pub mod workflow_inputs;

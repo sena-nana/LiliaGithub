@@ -35,7 +35,7 @@ def bundle():
     with zipfile.ZipFile(f,"w") as z:z.writestr("report/summary.md","# 测试报告\n\n12 项通过,1 项失败。\n");z.writestr("aurora.bin",b"\x00\x01\x02")
     return f.getvalue()
 artifacts=[{"id":71,"node_id":"A71","name":"test-report","size_in_bytes":2048,"expired":False,"created_at":t(3),"updated_at":t(3),"expires_at":t(-900),"url":R,"archive_download_url":R,"workflow_run":{"id":901,"head_sha":head,"head_branch":"main"}}]
-workflow="name: CI\non: push\njobs:\n  lint:\n    name: 检查格式\n    runs-on: ubuntu-latest\n  test:\n    name: 测试\n    needs: lint\n    runs-on: ubuntu-latest\n  package:\n    name: 打包\n    needs: [lint, test]\n    runs-on: ubuntu-latest\n"
+workflow="name: CI\non:\n  push:\n  workflow_dispatch:\n    inputs:\n      version: { description: 版本号, required: true }\n      channel: { description: 渠道, type: choice, options: [stable, beta] }\n      dry_run: { description: '只检查,不发布', type: boolean }\njobs:\n  lint:\n    name: 检查格式\n    runs-on: ubuntu-latest\n  test:\n    name: 测试\n    needs: lint\n    runs-on: ubuntu-latest\n  package:\n    name: 打包\n    needs: [lint, test]\n    runs-on: ubuntu-latest\n"
 threads={"T1":{"id":"T1","isResolved":False,"isOutdated":False,"path":"src/sync.rs","line":2,"originalLine":2,"diffSide":"RIGHT","comments":[("rin","这里要不要处理离线?")]}}
 def thread_comment(i,c):return {"id":f"C{i}","databaseId":i,"body":c[1],"createdAt":t(4),"updatedAt":t(4),"url":R,"diffHunk":patch,"author":{"login":c[0]},"replyTo":None}
 def connection(nodes):return {"totalCount":len(nodes),"pageInfo":{"hasNextPage":False,"endCursor":None},"nodes":nodes}
@@ -60,6 +60,11 @@ def inbox_suite(r):return {"status":r["status"].upper(),"conclusion":r["conclusi
 def graphql(q,v):
     opened=lambda xs:[x for x in xs.values() if x["state"]=="open"]
     if "InboxPersonal" in q:return {"reviews":{"nodes":[inbox_pull(p) for p in opened(pulls) if p["number"]==7]},"assigned":{"nodes":[inbox_issue(i) for i in opened(issues)]}}
+    if "BranchWorkflows" in q:return {"repository":{"defaultBranchRef":{"name":"main"},"object":{"entries":[{"name":"ci.yml","object":{"text":workflow}}]}}}
+    if "WorkspaceIssueSearch" in q:
+        word=re.fullmatch(r'"(.+)" \(repo:acme/aurora\)',v["q0"]).group(1)
+        hit=lambda x,p:{"__typename":"PullRequest" if p else "Issue","number":x["number"],"title":x["title"],("pullState" if p else "state"):"MERGED" if x.get("merged") else x["state"].upper(),"isDraft":x.get("draft",False),"updatedAt":x["updated_at"],"repository":{"nameWithOwner":"acme/aurora"}}
+        return {"s0":{"nodes":[hit(x,p) for xs,p in ((pulls,True),(issues,False)) for x in xs.values() if word in x["title"]]}}
     if "InboxRepositories" in q:
         # 测试写下编号后,访客新开一个 Issue。
         ask=os.path.join(sys.argv[2],"ask")
@@ -201,6 +206,9 @@ def handle(host,m,path,q,body):
     if y:
         if m=="DELETE":releases[0]["assets"]=[a for a in releases[0]["assets"] if a["id"]!=int(y.group(1))]
         return 204,""
+    if r=="/actions/workflows/11/dispatches":
+        if body!={"ref":"main","inputs":{"version":"1.2.0","channel":"beta","dry_run":"true"},"return_run_details":True}:return 422,{"message":"Unexpected inputs provided"}
+        runs.append(run(903,"手动发布",None,0,"queued"));return 200,{"workflow_run_id":903}
     if r=="/actions/workflows" or r.startswith("/actions/workflows"):return 200,{"total_count":1,"workflows":[{"id":11,"name":"CI","path":".github/workflows/ci.yml","state":"active","html_url":R,"badge_url":R,"created_at":t(900),"updated_at":t(900)}],"id":11,"name":"CI","path":".github/workflows/ci.yml","state":"active","html_url":R}
     if r=="/releases":return 200,releases
     return 404,{"message":"Not Found"}

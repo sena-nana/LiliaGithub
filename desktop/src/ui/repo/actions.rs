@@ -22,6 +22,7 @@ use super::super::kit::{self, Loaded, Record, Records, loaded};
 use super::super::repositories::{menu_item, more_menu};
 use super::files;
 use super::pulls::conclusion;
+use super::run_workflow;
 use crate::format::{file_size, now_seconds, parse_github_time, relative_github_time};
 use crate::state::App;
 use crate::ui::inbox::{self, Context};
@@ -52,6 +53,7 @@ pub fn view(app: App, full_name: String) -> impl IntoView {
         })
     });
     let query = signal(String::new());
+    let own_name = full_name.clone();
     kit::master_detail(kit::MasterDetail {
         app,
         review: None,
@@ -59,7 +61,10 @@ pub fn view(app: App, full_name: String) -> impl IntoView {
         query,
         status: kit::list_status(list),
         retry: Box::new(move || list.refetch()),
-        filter: ().into_any(),
+        filter: kit::action("运行工作流", icons::PLAYER_PLAY)
+            .disabled(move || app.busy.with(Option::is_some))
+            .on_activate(move || run_workflow::start(app, own_name.clone()))
+            .into_any(),
         create: None,
         empty: (icons::PLAYER_PLAY, "没有运行记录"),
         detail: Box::new(move |key| {

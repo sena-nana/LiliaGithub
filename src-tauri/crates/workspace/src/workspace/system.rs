@@ -53,6 +53,25 @@ pub fn system_open_path_target(app: AppHandle, path: String, target: String) -> 
     }
 }
 
+/// 用 VS Code 打开文件夹,并跳到其中一个文件的某一行。
+pub fn system_open_in_editor(folder: String, file: String, line: u32) -> Result<(), String> {
+    let folder = PathBuf::from(folder);
+    let file = super::repos::safe_repo_file_path(&folder, &file)?;
+    if !file.exists() {
+        return Err("文件已经不在了".to_string());
+    }
+    let place = format!("{}:{line}", dunce::simplified(&file).display());
+    let candidates = VSCODE_COMMANDS.iter().map(|name| {
+        let mut command = Command::new(name);
+        command
+            .arg(dunce::simplified(&folder))
+            .args(["--goto", &place]);
+        configure_background_command(&mut command);
+        (*name, command)
+    });
+    spawn_first("VSCode", candidates)
+}
+
 pub fn system_open_url(app: AppHandle, url: String) -> Result<(), String> {
     validate_external_url(&url)?;
     app.opener()

@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::runtime::WorkspaceContext as AppHandle;
+use crate::workspace::hunks::file_diff_args;
 use crate::workspace::bulk::repo_dirty_count;
 use crate::workspace::file_browser::MAX_FILE_PREVIEW_BYTES;
 use crate::workspace::github::{
@@ -2930,22 +2931,7 @@ pub async fn repo_commit(
                     require_valid_remote_sync_config(&app, &repo_id, &path).and_then(|config| {
                         run_multi_remote_push(&app, &path, &config, None, None, false)
                     });
-                Some(match pushed {
-                    Ok(steps) => sync_result(&root, &path, steps, "提交完成，推送已执行"),
-                    Err(message) => sync_result(
-                        &root,
-                        &path,
-                        vec![RepoRemoteOperationStep {
-                            remote: String::new(),
-                            operation: "push".to_string(),
-                            status: "error".to_string(),
-                            message: message.clone(),
-                            target_branch: None,
-                            ..Default::default()
-                        }],
-                        message,
-                    ),
-                })
+                Some(push_outcome(&root, &path, pushed, "提交完成，推送已执行"))
             } else {
                 None
             };
@@ -2956,6 +2942,29 @@ pub async fn repo_commit(
         },
     )
     .await
+}
+
+/// 提交之后的推送。推送没能开始时也作为结果返回,提交本身已经完成。
+pub(super) fn push_outcome(
+    root: &Path,
+    path: &Path,
+    pushed: Result<Vec<RepoRemoteOperationStep>, String>,
+    done: &str,
+) -> RepoSyncOperationResult {
+    match pushed {
+        Ok(steps) => sync_result(root, path, steps, done),
+        Err(message) => sync_result(
+            root,
+            path,
+            vec![RepoRemoteOperationStep {
+                operation: "push".to_string(),
+                status: "error".to_string(),
+                message: message.clone(),
+                ..Default::default()
+            }],
+            message,
+        ),
+    }
 }
 
 pub async fn repo_pull(
@@ -4300,13 +4309,13 @@ fn repo_changes_from_entries(path: &Path, entries: Vec<RepoStatusEntry>) -> Vec<
                 git_diff_command_lossy(path, &["diff", "--no-index", "--", "/dev/null", &file_path])
                     .unwrap_or_default()
             } else if staged {
-                git_command_lossy(path, &["diff", "--cached", "--", &file_path]).unwrap_or_default()
+                git_command_lossy(path, &file_diff_args(true, &file_path)).unwrap_or_default()
             } else {
-                git_command_lossy(path, &["diff", "--", &file_path]).unwrap_or_default()
+                git_command_lossy(path, &file_diff_args(false, &file_path)).unwrap_or_default()
             };
             // 只暂存了一部分的文件,两份差异都要给出。
             let unstaged_diff = if staged && unstaged && !conflicted {
-                git_command_lossy(path, &["diff", "--", &file_path]).unwrap_or_default()
+                git_command_lossy(path, &file_diff_args(false, &file_path)).unwrap_or_default()
             } else {
                 String::new()
             };
@@ -5386,6 +5395,7 @@ fn run_push_remote_once(
     remote: &str,
     target_branch: &str,
     set_upstream: bool,
+    replaces: Option<&str>,
     system_git: bool,
 ) -> Result<(), GitCommandError> {
     let auth = if system_git {
@@ -5395,7 +5405,14 @@ fn run_push_remote_once(
             .map(|token| token.map(|value| github_auth_header(&value)))
             .map_err(GitCommandError::from_message)?
     };
-    lilia_github_git::run_push_remote(path, remote, target_branch, set_upstream, auth.as_deref())
+    lilia_github_git::run_push_remote(
+        path,
+        remote,
+        target_branch,
+        set_upstream,
+        replaces,
+        auth.as_deref(),
+    )
 }
 
 fn ordered_policy_remotes(primary: &str, remotes: &[String]) -> Vec<String> {
@@ -5465,7 +5482,7 @@ pub(super) fn sync_result(
     }
 }
 
-fn remote_target_branch(path: &Path, remote: &str, local_branch: &str) -> String {
+pub(super) fn remote_target_branch(path: &Path, remote: &str, local_branch: &str) -> String {
     current_branch_upstream_target(path)
         .filter(|(upstream_remote, _)| upstream_remote == remote)
         .map(|(_, branch)| branch)
@@ -5504,6 +5521,27 @@ pub(super) fn run_multi_remote_push(
     target_branch_override: Option<String>,
     force_system_git: bool,
 ) -> Result<Vec<RepoRemoteOperationStep>, String> {
+    push_to_remotes(
+        app,
+        path,
+        config,
+        selected_remotes,
+        target_branch_override,
+        force_system_git,
+        &|_, _| Ok(None),
+    )
+}
+
+/// `replaces` 按远端与分支给出要被替换的提交;没有时就是普通推送,返回错误时跳过这个远端。
+pub(super) fn push_to_remotes(
+    app: &AppHandle,
+    path: &Path,
+    config: &RepoRemoteSyncConfig,
+    selected_remotes: Option<Vec<String>>,
+    target_branch_override: Option<String>,
+    force_system_git: bool,
+    replaces: &dyn Fn(&str, &str) -> Result<Option<String>, String>,
+) -> Result<Vec<RepoRemoteOperationStep>, String> {
     let local_branch = git_command_lossy(path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .ok_or_else(|| "当前 HEAD 未指向命名分支，无法推送".to_string())?;
     let configured = config
@@ -5535,7 +5573,20 @@ pub(super) fn run_multi_remote_push(
             .map(str::to_string)
             .unwrap_or_else(|| remote_target_branch(path, &remote, &local_branch));
         let set_upstream = !upstream_assigned;
-        match run_push_remote_once(app, path, &remote, &target, set_upstream, force_system_git) {
+        let pushed = replaces(&remote, &target)
+            .map_err(GitCommandError::from_message)
+            .and_then(|replaces| {
+                run_push_remote_once(
+                    app,
+                    path,
+                    &remote,
+                    &target,
+                    set_upstream,
+                    replaces.as_deref(),
+                    force_system_git,
+                )
+            });
+        match pushed {
             Ok(()) => {
                 if force_system_git && !system_git_recorded {
                     remember_repo_uses_system_git(app, path)?;
