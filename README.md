@@ -134,7 +134,7 @@ The list below is generated from the project's canonical feature-status data. On
 - [x] Light and dark themes.
 - [x] Context menus and confirmation dialogs for repository actions.
 - [x] Keyboard navigation for repeated GitHub work.
-- [ ] System notifications for new items. `M1`
+- [x] System notifications for new items.
 
 ### Build And Release
 

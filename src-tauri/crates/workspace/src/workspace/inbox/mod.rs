@@ -1,5 +1,6 @@
 //! 收件箱:读取 GitHub、记住忽略与稍后、定时刷新。归类规则在 [`rules`]。
 
+mod news;
 mod query;
 mod rules;
 
@@ -9,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use futures_util::stream::{self, StreamExt};
 use lilia_github_contracts::inbox::{
-    InboxElsewhere, InboxFailure, InboxMark, InboxMergeability, InboxRemote, InboxRepository,
-    InboxRunState, InboxState,
+    InboxElsewhere, InboxFailure, InboxItem, InboxMark, InboxMergeability, InboxNotifications,
+    InboxRemote, InboxRepository, InboxRunState, InboxState,
 };
 use lilia_github_contracts::workspace::{
     CachedRepoSummary, RepoRefreshDetailScope, RepoRefreshMode, RepoRefreshPriority,
@@ -33,6 +34,8 @@ use crate::workspace::shared::now_millis;
 
 /// 载荷是新的 [`InboxRemote`]。
 pub const INBOX_REFRESHED_EVENT: &str = "workspace://inbox-refreshed";
+/// 载荷是刚进入「需要处理」、应当通知的 [`InboxItem`]。
+pub const INBOX_NEWS_EVENT: &str = "workspace://inbox-news";
 const STORE: &str = "lilia-github-inbox.json";
 const GRAPHQL_URL: &str = "https://api.github.com/graphql";
 const READ_FAILURE: &str = "读取收件箱失败";
@@ -52,6 +55,7 @@ pub(crate) struct InboxRuntimeState {
     refreshing: tokio::sync::Mutex<Option<(Instant, String, InboxRemote)>>,
     /// 每个仓库最近一次后台检查的时间,不论成败(毫秒)。
     fetched: Mutex<HashMap<String, i64>>,
+    /// 保护标记与通知设置的读改写。
     marks: Mutex<()>,
 }
 
@@ -139,9 +143,8 @@ fn change_marks(
     let workspace = workspace_id(app)?;
     let mut marks = marks(app, &workspace)?;
     let now = now();
-    marks.retain(|_, mark| {
-        now - mark.marked_at < MARK_LIFETIME && mark.until.is_none_or(|until| now < until)
-    });
+    // 到时间的标记也留着,系统通知靠它认出回来的事项。
+    marks.retain(|_, mark| now - mark.marked_at < MARK_LIFETIME);
     change(&mut marks);
     let store = app.store(STORE)?;
     store.set(
@@ -150,6 +153,80 @@ fn change_marks(
     )?;
     store.save()?;
     state(app, &workspace)
+}
+
+// ---- 系统通知 ----
+
+pub fn inbox_get_notifications(app: AppHandle) -> Result<InboxNotifications, String> {
+    let value = app.store(STORE)?.get("notifications")?;
+    Ok(value
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default())
+}
+
+pub fn inbox_set_notifications(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<InboxNotifications, String> {
+    change_notifications(app, |settings| settings.enabled = enabled)
+}
+
+pub fn inbox_mute_notifications(
+    app: AppHandle,
+    full_name: String,
+    muted: bool,
+) -> Result<InboxNotifications, String> {
+    change_notifications(app, |settings| {
+        settings
+            .muted
+            .retain(|known| !known.eq_ignore_ascii_case(&full_name));
+        if muted {
+            settings.muted.push(full_name);
+            settings.muted.sort();
+        }
+    })
+}
+
+fn change_notifications(
+    app: AppHandle,
+    change: impl FnOnce(&mut InboxNotifications),
+) -> Result<InboxNotifications, String> {
+    let _guard = app
+        .inbox_runtime()
+        .marks
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut settings = inbox_get_notifications(app.clone())?;
+    change(&mut settings);
+    let store = app.store(STORE)?;
+    store.set(
+        "notifications",
+        serde_json::to_value(&settings).map_err(|error| error.to_string())?,
+    )?;
+    store.save()?;
+    Ok(settings)
+}
+
+/// 记下这次刷新看到的事项,返回其中应当通知的。
+fn take_news(
+    app: &AppHandle,
+    workspace: &str,
+    remote: &InboxRemote,
+) -> Result<Vec<InboxItem>, String> {
+    let store = app.store(STORE)?;
+    let key = format!("seen:{workspace}");
+    let seen = store
+        .get(&key)?
+        .and_then(|value| serde_json::from_value(value).ok());
+    let (seen, mut news) = news::update(seen, remote, &state(app, workspace)?, now());
+    store.set(
+        &key,
+        serde_json::to_value(&seen).map_err(|error| error.to_string())?,
+    )?;
+    store.save()?;
+    let settings = inbox_get_notifications(app.clone())?;
+    news.retain(|item| settings.enabled && !settings.is_muted(&item.repository));
+    Ok(news)
 }
 
 // ---- 读取 GitHub ----
@@ -265,6 +342,12 @@ pub async fn inbox_refresh(app: AppHandle) -> Result<InboxRemote, String> {
     )?;
     store.save()?;
     app.emit(INBOX_REFRESHED_EVENT, &remote)?;
+    // 通知只是附带的,记录出错不影响清单。
+    if let Ok(news) = take_news(&app, &workspace, &remote) {
+        if !news.is_empty() {
+            app.emit(INBOX_NEWS_EVENT, &news)?;
+        }
+    }
     *last = Some((started, workspace, remote.clone()));
     Ok(remote)
 }

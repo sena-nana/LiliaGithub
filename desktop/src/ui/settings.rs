@@ -1,13 +1,13 @@
-//! 设置:账号、外观、工作区目录、隐藏的仓库。
+//! 设置:账号、通知、外观、工作区目录、隐藏的仓库。
 
 use lilia_github_contracts::workspace::WorkspaceRoot;
 use lilia_github_workspace::workspace::settings as backend;
 use nana_ui::icons_tabler as icons;
 use nana_ui::runtime::view::{
-    IntoView, column, computed, dynamic, each, resource, row, segmented, segmented_option, signal,
-    spawn_local, text_input, widget,
+    IntoView, SettingsRowElExt, column, computed, dynamic, each, resource, row, segmented,
+    segmented_option, settings_row, signal, spawn_local, switch, text_input, when, widget,
 };
-use nana_ui::runtime::{Stack, StatusTone};
+use nana_ui::runtime::{Stack, StatusTone, ToggleChanged};
 use nana_ui::theme::ThemeAppearance;
 
 use super::kit::{self, Record};
@@ -19,7 +19,13 @@ pub fn view(app: App) -> impl IntoView {
         kit::scroll(
             widget(Stack::column(28.0))
                 .max_width(kit::px(720.0))
-                .children((account(app), appearance(app), workspace(app), hidden(app))),
+                .children((
+                    account(app),
+                    notifications(app),
+                    appearance(app),
+                    workspace(app),
+                    hidden(app),
+                )),
         ),
     ))
 }
@@ -60,6 +66,56 @@ fn account(app: App) -> impl IntoView {
                 ))
             }
         }),
+    )
+}
+
+fn notifications(app: App) -> impl IntoView {
+    let available = move || app.notifier.with(Option::is_some);
+    let muted = computed(move || app.notifications.with(|settings| settings.muted.clone()));
+    section(
+        "通知",
+        column().gap(8).children((
+            settings_row("有新事项需要处理时通知我").control(
+                switch("")
+                    .checked(move || available() && app.notifications.with(|it| it.enabled))
+                    .disabled(move || !available())
+                    .on_change(move |event: &ToggleChanged| app.set_notifications(event.checked)),
+            ),
+            when(
+                move || !available(),
+                || kit::paragraph("这台电脑没有可用的通知服务"),
+            ),
+            when(
+                move || muted.with(|muted| !muted.is_empty()),
+                move || {
+                    column().gap(2).children((
+                        kit::paragraph("不通知的仓库"),
+                        each(
+                            muted,
+                            |name: &String| name.clone(),
+                            move |name: String| {
+                                kit::record(&Record {
+                                    key: name.clone(),
+                                    title: name.clone(),
+                                    detail: String::new(),
+                                    trailing: String::new(),
+                                    icon: icons::BELL_OFF,
+                                    tone: StatusTone::Neutral,
+                                })
+                                .height(kit::px(36.0))
+                                .read_only(true)
+                                .trailing(
+                                    kit::action("恢复通知", icons::BELL).on_activate(move || {
+                                        app.mute_notifications(name.clone(), false)
+                                    }),
+                                )
+                            },
+                        )
+                        .gap(2),
+                    ))
+                },
+            ),
+        )),
     )
 }
 
@@ -228,7 +284,7 @@ fn hidden(app: App) -> impl IntoView {
         },
     );
     let repos = computed(move || repos.get().unwrap_or_default());
-    nana_ui::runtime::view::when(
+    when(
         move || repos.with(|repos| !repos.is_empty()),
         move || {
             section(

@@ -4,6 +4,7 @@ pub mod format;
 pub mod handoff;
 pub mod host;
 pub mod inbox;
+pub mod notifications;
 pub mod program;
 pub mod state;
 pub mod sync;

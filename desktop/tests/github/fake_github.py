@@ -1,5 +1,5 @@
 """测试用的本地 GitHub:HTTPS 代理 + 内存数据。由 run.sh 启动,不接触真实账号。"""
-import sys,socket,ssl,threading,json,re,datetime,io,zipfile
+import os,sys,socket,ssl,threading,json,re,datetime,io,zipfile
 from urllib.parse import urlparse,parse_qs
 now=datetime.datetime.now(datetime.timezone.utc)
 def t(h):return (now-datetime.timedelta(hours=h)).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -52,6 +52,9 @@ def graphql(q,v):
     opened=lambda xs:[x for x in xs.values() if x["state"]=="open"]
     if "InboxPersonal" in q:return {"reviews":{"nodes":[inbox_pull(p) for p in opened(pulls)]},"assigned":{"nodes":[inbox_issue(i) for i in opened(issues)]}}
     if "InboxRepositories" in q:
+        # 测试写下编号后,访客新开一个 Issue。
+        ask=os.path.join(sys.argv[2],"ask")
+        if os.path.exists(ask):n=int(open(ask).read());os.remove(ask);issues[n]=issue(n,f"访客的问题 {n}")
         return {f"r{k}":{"nameWithOwner":"acme/aurora","viewerPermission":"ADMIN","viewerCanAdminister":True,"defaultBranchRef":{"name":"main","target":{"history":{"nodes":[{"checkSuites":{"nodes":[inbox_suite(r) for r in runs if r["id"]!=902]}}]}}},"pullRequests":{"totalCount":len(opened(pulls)),"nodes":[inbox_pull(p) for p in opened(pulls)]},"issues":{"nodes":[inbox_issue(i) for i in opened(issues)]}} for k in range(len(v)//2)}
     if "addPullRequestReviewThreadReply" in q:
         x=threads[v["threadId"]];x["comments"].append(("lilia",v["body"]));return {"addPullRequestReviewThreadReply":{"comment":thread_comment(len(x["comments"]),x["comments"][-1])}}

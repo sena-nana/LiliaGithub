@@ -9,14 +9,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use lilia_github_contracts::error::AppError;
-use lilia_github_contracts::inbox::{InboxRemote, InboxState};
+use lilia_github_contracts::inbox::{InboxItem, InboxNotifications, InboxRemote, InboxState};
 use lilia_github_contracts::workspace::*;
 use lilia_github_workspace::runtime::WorkspaceContext;
 use lilia_github_workspace::workspace as backend;
 use nana_ui::core::{FileDialogKind, FileDialogRequest, FileDialogResult};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, signal, spawn_local};
 use nana_ui::theme::ThemeAppearance;
-use nana_ui::{WindowHandle, runtime::StatusTone};
+use nana_ui::{NotificationHost, WindowHandle, runtime::StatusTone};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
@@ -186,6 +186,13 @@ pub struct App {
     pub refresh_tick: Signal<u64>,
 
     pub in_tray: Signal<bool>,
+    /// 窗口在前台。此时不弹系统通知。
+    pub focused: Signal<bool>,
+    /// 系统通知服务;不可用时为空。
+    pub notifier: Signal<Option<NotificationHost>>,
+    pub notifications: Signal<InboxNotifications>,
+    /// 弹过通知的事项,按编号。
+    pub announced: Signal<HashMap<String, InboxItem>>,
     pub quitting: Signal<bool>,
     /// 托盘菜单里各项目条目对应的后端操作。
     pub tray_projects: Signal<Vec<String>>,
@@ -253,6 +260,10 @@ impl App {
             tasks: signal(Vec::new()),
             launch_status: signal(HashMap::new()),
             in_tray: signal(false),
+            focused: signal(false),
+            notifier: signal(None),
+            notifications: signal(InboxNotifications::default()),
+            announced: signal(HashMap::new()),
             quitting: signal(false),
             tray_projects: signal(Vec::new()),
             notices: signal(Vec::new()),
@@ -338,6 +349,11 @@ impl App {
                     if let Ok(remote) = serde_json::from_value::<InboxRemote>(event.payload) {
                         self.inbox_error.set(None);
                         self.inbox_remote.set(Some(remote));
+                    }
+                }
+                backend::inbox::INBOX_NEWS_EVENT => {
+                    if let Ok(items) = serde_json::from_value(event.payload) {
+                        self.announce(items);
                     }
                 }
                 "workspace://task-changed" => {

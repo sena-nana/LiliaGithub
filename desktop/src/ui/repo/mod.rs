@@ -14,6 +14,7 @@ mod run;
 
 use std::sync::Arc;
 
+use lilia_github_contracts::inbox::InboxNotifications;
 use lilia_github_contracts::workspace::GitHubRepositorySubscriptionMode;
 use lilia_github_contracts::workspace::{CommitDiffHunk, CommitFileChange};
 use lilia_github_workspace::workspace::github;
@@ -21,8 +22,8 @@ use lilia_github_workspace::workspace::inbox::dirty_count;
 use nana_ui::core::ButtonKind;
 use nana_ui::icons_tabler as icons;
 use nana_ui::runtime::view::{
-    AnyView, IntoView, column, computed, dynamic, each, segmented, segmented_option, signal, when,
-    widget,
+    AnyView, IntoView, SettingsRowElExt, column, computed, dynamic, each, segmented,
+    segmented_option, settings_row, signal, switch, when, widget,
 };
 use nana_ui::runtime::{
     DiffEvent, DiffHunk, DiffLine, DiffReviewActions, DiffView, SemanticColorRole, TabOption, Tabs,
@@ -405,6 +406,18 @@ fn subscription(
 ) -> impl IntoView {
     use GitHubRepositorySubscriptionMode as Mode;
     let mode = signal(current);
+    let unmuted = {
+        let full_name = full_name.clone();
+        move |settings: &InboxNotifications| !settings.is_muted(&full_name)
+    };
+    let notify = signal(app.notifications.with_untracked(&unmuted));
+    let changed = {
+        let unmuted = unmuted.clone();
+        move || app.notifications.with(&unmuted) != notify.get()
+    };
+    let active = move || {
+        app.notifier.with(Option::is_some) && app.notifications.with(|settings| settings.enabled)
+    };
     let choice = move |value: Mode, label: &'static str| {
         segmented_option(label)
             .selected(move || mode.get() == value)
@@ -414,6 +427,10 @@ fn subscription(
         app,
         "通知设置",
         column().gap(12).children((
+            kit::paragraph(full_name.clone()),
+            settings_row("有新事项需要处理时通知我")
+                .control(switch("").model(notify).disabled(move || !active())),
+            kit::heading("GitHub 动态"),
             segmented().children((
                 choice(Mode::Participating, "与我有关"),
                 choice(Mode::Watching, "全部动态"),
@@ -421,18 +438,26 @@ fn subscription(
             )),
             kit::paragraph(move || {
                 match mode.get() {
-                    Mode::Participating => "只在参与或被提到时通知",
-                    Mode::Watching => "仓库的所有动态都会通知",
-                    Mode::Ignored => "不接收任何通知",
+                    Mode::Participating => "只在参与或被提到时,由 GitHub 发送通知",
+                    Mode::Watching => "仓库的所有动态,由 GitHub 发送通知",
+                    Mode::Ignored => "GitHub 不发送这个仓库的通知",
                 }
                 .to_owned()
             }),
         )),
         "保存",
-        move || mode.get() != current,
+        move || mode.get() != current || changed(),
         move || {
             let full_name = full_name.clone();
             let mode = mode.get_untracked();
+            let notify = notify.get_untracked();
+            if notify != app.notifications.with_untracked(&unmuted) {
+                app.mute_notifications(full_name.clone(), !notify);
+            }
+            if mode == current {
+                app.overlay.set(None);
+                return;
+            }
             app.operate_github(
                 "保存通知设置",
                 move |context| github::github_update_repo_subscription(context, full_name, mode),

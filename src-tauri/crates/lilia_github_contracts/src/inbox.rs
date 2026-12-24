@@ -172,6 +172,32 @@ pub struct InboxState {
     pub handoffs: Vec<InboxHandoff>,
 }
 
+/// 哪些新事项要弹系统通知。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InboxNotifications {
+    pub enabled: bool,
+    /// 单独关闭通知的仓库。
+    pub muted: Vec<String>,
+}
+
+impl Default for InboxNotifications {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            muted: Vec::new(),
+        }
+    }
+}
+
+impl InboxNotifications {
+    pub fn is_muted(&self, full_name: &str) -> bool {
+        self.muted
+            .iter()
+            .any(|muted| muted.eq_ignore_ascii_case(full_name))
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum InboxGroup {

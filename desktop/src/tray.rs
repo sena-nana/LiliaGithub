@@ -122,7 +122,7 @@ impl App {
         });
     }
 
-    fn show_window(self) {
+    pub fn show_window(self) {
         if let Some(window) = self.window() {
             spawn_local(async move {
                 let _ = window.set_visible(true).await;

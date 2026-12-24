@@ -296,6 +296,7 @@ impl ApplicationState for Desktop {
             app.attach_window(handle);
             app.start();
             app.start_tray();
+            app.start_notifications();
             created = Some(app);
             let overlays = entity_ref::<OverlayHost>();
             with_refs(ui::shell::view(app, overlays), overlays)
@@ -384,6 +385,7 @@ impl ApplicationState for Desktop {
                 WindowEvent::FileDialogRejected { request_id, .. } => {
                     app.reject_dialog(*request_id);
                 }
+                WindowEvent::FocusChanged { focused, .. } => app.focused.set(*focused),
                 _ => {}
             }
         }
@@ -412,6 +414,7 @@ impl ApplicationState for Desktop {
     fn window_closed(&mut self, _: WindowId) {
         if let Some(session) = self.session.take() {
             nana_ui::remove_tray();
+            session.app.clear_notifications();
             session.app.shutdown();
         }
     }

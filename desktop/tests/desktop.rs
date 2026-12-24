@@ -2,9 +2,10 @@
 //!
 //! 设置 `LILIA_SHOTS=<目录>` 时,每个关键画面另存一张 PNG。没有可用的图形设备时跳过。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lilia_github_desktop::program::Desktop;
@@ -129,6 +130,81 @@ fn identify(directory: &Path) {
         &["config", "user.email", "lilia@example.invalid"],
     );
     git(directory, &["config", "commit.gpgsign", "false"]);
+}
+
+/// 桌面通知服务,记下收到的通知。
+#[derive(Clone, Default)]
+struct NotificationServer {
+    received: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl NotificationServer {
+    fn get_capabilities(&self) -> Vec<String> {
+        vec!["actions".into(), "body".into()]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &self,
+        _app: String,
+        _replaces: u32,
+        _icon: String,
+        title: String,
+        body: String,
+        _actions: Vec<String>,
+        _hints: HashMap<String, zbus::zvariant::OwnedValue>,
+        _timeout: i32,
+    ) -> u32 {
+        let mut received = self.received.lock().unwrap();
+        received.push((title, body));
+        received.len() as u32
+    }
+
+    fn close_notification(&self, _id: u32) {}
+
+    #[zbus(signal)]
+    async fn action_invoked(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        id: u32,
+        action: &str,
+    ) -> zbus::Result<()>;
+}
+
+struct NotificationBus {
+    server: NotificationServer,
+    connection: zbus::blocking::Connection,
+}
+
+impl NotificationBus {
+    const PATH: &str = "/org/freedesktop/Notifications";
+
+    fn start() -> Self {
+        let server = NotificationServer::default();
+        let connection = zbus::blocking::connection::Builder::session()
+            .and_then(|bus| bus.name("org.freedesktop.Notifications"))
+            .and_then(|bus| bus.serve_at(Self::PATH, server.clone()))
+            .and_then(|bus| bus.build())
+            .unwrap();
+        lilia_github_desktop::notifications::enable();
+        Self { server, connection }
+    }
+
+    fn received(&self) -> Vec<(String, String)> {
+        self.server.received.lock().unwrap().clone()
+    }
+
+    fn click(&self, id: u32) {
+        self.connection
+            .emit_signal(
+                None::<&str>,
+                Self::PATH,
+                "org.freedesktop.Notifications",
+                "ActionInvoked",
+                &(id, "default"),
+            )
+            .unwrap();
+    }
 }
 
 struct Screen {
@@ -772,6 +848,7 @@ fn signing_in_opens_the_github_pages_and_their_actions_take_effect() {
     .unwrap();
     // SAFETY: 用例由 SERIAL 串行,此时没有其他线程读取环境变量。
     unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", &redirect) };
+    let bus = NotificationBus::start();
     let Some(mut screen) = Screen::open(&sandbox) else {
         return;
     };
@@ -813,6 +890,56 @@ fn signing_in_opens_the_github_pages_and_their_actions_take_effect() {
     screen.see("下个版本会调亮");
     screen.gone("mika 等你回复");
     screen.shot("71-inbox-replied");
+    // 登录时已有的事项不通知;访客提问后通知一次,点击就打开那个 Issue。
+    assert_eq!(bus.received(), []);
+    let fake = PathBuf::from(std::env::var_os("LILIA_FAKE_DIR").unwrap());
+    let ask = |screen: &mut Screen, number: &str| {
+        std::fs::write(fake.join("ask"), number).unwrap();
+        screen.app().load_inbox(None);
+        screen.wait("后台刷新", |app| !app.inbox_loading.get_untracked());
+    };
+    ask(&mut screen, "4");
+    screen.app().load_inbox(None);
+    screen.wait("通知弹出", |_| !bus.received().is_empty());
+    screen.wait("后台刷新", |app| !app.inbox_loading.get_untracked());
+    assert_eq!(
+        bus.received(),
+        [(
+            "访客的问题 4".to_owned(),
+            "acme/aurora #4 · mika 等你回复".to_owned()
+        )]
+    );
+    screen.press("设置");
+    screen.see("有新事项需要处理时通知我");
+    screen.shot("72-notifications");
+    bus.click(1);
+    screen.wait("打开通知的事项", |app| {
+        app.route.get_untracked() == Route::Inbox
+            && app
+                .inbox_shown
+                .with_untracked(|shown| shown.as_ref().unwrap().items()[0].title == "访客的问题 4")
+    });
+    screen.see("mika 等你回复");
+    // 单独关闭这个仓库的通知。
+    screen.fill("回复", "下个版本");
+    screen.press("发送");
+    screen.finish("回复访客", |_| true);
+    screen.gone("mika 等你回复");
+    screen.open_repo("aurora", Tab::Changes);
+    screen.press("更多操作");
+    screen.press("通知设置…");
+    screen.see("GitHub 动态");
+    screen.shot("73-repository-notifications");
+    screen.press("有新事项需要处理时通知我");
+    screen.press("保存");
+    screen.gone("GitHub 动态");
+    ask(&mut screen, "2");
+    screen.press("设置");
+    screen.see("不通知的仓库");
+    screen.shot("74-muted");
+    assert_eq!(bus.received().len(), 1);
+    screen.press("恢复通知");
+    screen.gone("不通知的仓库");
     screen.press("全部仓库");
     screen.press("GitHub");
     screen.see("cirrus");

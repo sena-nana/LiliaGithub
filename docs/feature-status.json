@@ -422,8 +422,7 @@
         },
         {
           "id": "system-notifications",
-          "complete": false,
-          "milestone": "M1",
+          "complete": true,
           "text": {
             "en": "System notifications for new items.",
             "zh-CN": "新事项的系统通知。"

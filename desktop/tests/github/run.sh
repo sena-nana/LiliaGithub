@@ -20,7 +20,7 @@ server=$!
 mkdir -p "$work/home"
 CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
 HTTPS_PROXY="http://127.0.0.1:$port" https_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
-SSL_CERT_FILE="$work/ca.pem" XDG_DATA_HOME="$work/home" XDG_RUNTIME_DIR="$work/home" \
+LILIA_FAKE_DIR="$work" SSL_CERT_FILE="$work/ca.pem" XDG_DATA_HOME="$work/home" XDG_RUNTIME_DIR="$work/home" \
 dbus-run-session -- bash -c '
   printf test | gnome-keyring-daemon --unlock --components=secrets >/dev/null
   cargo test --offline --test desktop signing_in -- --ignored --nocapture
