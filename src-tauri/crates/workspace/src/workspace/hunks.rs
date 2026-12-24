@@ -131,6 +131,8 @@ mod tests {
     fn repository(name: &str, content: &[u8]) -> PathBuf {
         let path = temp_dir(name);
         init_git_repo(&path);
+        // Windows 上的 Git 默认会转换换行。
+        run_git(&path, &["config", "core.autocrlf", "false"]);
         fs::write(path.join("a.txt"), content).unwrap();
         run_git(&path, &["add", "."]);
         run_git(&path, &["commit", "-q", "-m", "base"]);

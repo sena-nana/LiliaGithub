@@ -90,8 +90,6 @@ impl GitCommandError {
     pub fn process_log(&self) -> String {
         if self.output.is_empty() {
             self.command.clone()
-        } else if self.command.is_empty() {
-            self.output.clone()
         } else if self.output.starts_with(&self.command) {
             self.output.clone()
         } else {
@@ -163,11 +161,7 @@ pub fn git_command_bytes(repo_path: &Path, args: &[&str]) -> Result<Vec<u8>, Str
 }
 
 /// 从标准输入读取内容的命令,例如 `git apply -`。
-pub fn git_command_with_input(
-    repo_path: &Path,
-    args: &[&str],
-    input: &[u8],
-) -> Result<(), String> {
+pub fn git_command_with_input(repo_path: &Path, args: &[&str], input: &[u8]) -> Result<(), String> {
     run_git(repo_path, args, None, Some(input))
         .map(|_| ())
         .map_err(String::from)
@@ -199,7 +193,10 @@ pub fn git_command_lines(
         // 压缩过的文件一行可能有几十 MB,只需要开头。
         let read = read_line(&mut output, &mut line, MAX_LINE_BYTES).map_err(spawn_error)?;
         if read == 0 {
-            return child.wait().map(|status| status.code()).map_err(spawn_error);
+            return child
+                .wait()
+                .map(|status| status.code())
+                .map_err(spawn_error);
         }
         if !each(line.strip_suffix(b"\n").unwrap_or(&line)) {
             let _ = child.kill();
@@ -902,7 +899,10 @@ mod tests {
         )
         .with_mapped_message("无法访问 GitHub 仓库 example/repo：仓库不存在。");
 
-        assert_eq!(error.message, "无法访问 GitHub 仓库 example/repo：仓库不存在。");
+        assert_eq!(
+            error.message,
+            "无法访问 GitHub 仓库 example/repo：仓库不存在。"
+        );
         assert_eq!(error.command, "git fetch -- origin");
         assert!(error.output.contains("fatal: repository not found"));
         assert!(error.output.contains("exit 128"));

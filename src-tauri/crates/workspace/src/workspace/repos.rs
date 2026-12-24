@@ -6,12 +6,12 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::runtime::WorkspaceContext as AppHandle;
-use crate::workspace::hunks::file_diff_args;
 use crate::workspace::bulk::repo_dirty_count;
 use crate::workspace::file_browser::MAX_FILE_PREVIEW_BYTES;
 use crate::workspace::github::{
     github_auth_header, normalize_github_repo_input, normalize_optional_string, token_for_binding,
 };
+use crate::workspace::hunks::file_diff_args;
 use crate::workspace::operations::{
     run_operation, run_operation_with_completion, OperationKind, OperationSpec,
     OperationTaskCompletion, VisibleOperation,
@@ -28,7 +28,6 @@ use crate::workspace::settings::{
 #[cfg(test)]
 use crate::workspace::settings::{prune_deleted_repo_settings, repo_path_from_id};
 use crate::workspace::shared::{compatible_path_text, configure_background_command, now_millis};
-use lilia_github_git::GitCommandError;
 use lilia_github_contracts::workspace::{
     BranchSummary, CommitDetail, CommitDiffHunk, CommitDiffLine, CommitFileChange, CommitSummary,
     LanguageStat, RepoChange, RepoCommitResult, RepoConflictChoice, RepoConflictFile,
@@ -41,6 +40,7 @@ use lilia_github_contracts::workspace::{
     WorkspaceCloneTarget, WorkspaceCreateLocalRepoRequest, WorkspaceRepositoryBinding,
     WorkspaceSettings,
 };
+use lilia_github_git::GitCommandError;
 
 pub(super) async fn run_repo_blocking<T, F>(
     app: AppHandle,
@@ -1335,7 +1335,11 @@ fn git_failure_step(
 }
 
 fn optional_git_field(value: String) -> Option<String> {
-    if value.is_empty() { None } else { Some(value) }
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
 }
 
 pub(super) fn repo_uses_system_git(app: &AppHandle, path: &Path) -> Result<bool, String> {
@@ -5384,7 +5388,11 @@ pub(super) fn ensure_repo_has_no_conflicts(
     Ok(())
 }
 
-pub(super) fn run_fetch_remote(app: &AppHandle, path: &Path, remote: &str) -> Result<(), GitCommandError> {
+pub(super) fn run_fetch_remote(
+    app: &AppHandle,
+    path: &Path,
+    remote: &str,
+) -> Result<(), GitCommandError> {
     let auth = git_auth_for_repo(app, path).map_err(GitCommandError::from_message)?;
     lilia_github_git::run_fetch_remote(path, remote, auth.as_deref())
 }
@@ -5508,7 +5516,9 @@ fn run_multi_remote_fetch(
             target_branch: None,
             ..Default::default()
         },
-        Err(error) => git_failure_step(remote, "fetch", "error", error.message.clone(), None, error),
+        Err(error) => {
+            git_failure_step(remote, "fetch", "error", error.message.clone(), None, error)
+        }
     })
     .collect()
 }
@@ -5532,6 +5542,9 @@ pub(super) fn run_multi_remote_push(
     )
 }
 
+/// 按远端和分支给出允许被替换的提交;返回空时是普通推送。
+type ReplacedCommit<'a> = dyn Fn(&str, &str) -> Result<Option<String>, String> + 'a;
+
 /// `replaces` 按远端与分支给出要被替换的提交;没有时就是普通推送,返回错误时跳过这个远端。
 pub(super) fn push_to_remotes(
     app: &AppHandle,
@@ -5540,7 +5553,7 @@ pub(super) fn push_to_remotes(
     selected_remotes: Option<Vec<String>>,
     target_branch_override: Option<String>,
     force_system_git: bool,
-    replaces: &dyn Fn(&str, &str) -> Result<Option<String>, String>,
+    replaces: &ReplacedCommit,
 ) -> Result<Vec<RepoRemoteOperationStep>, String> {
     let local_branch = git_command_lossy(path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .ok_or_else(|| "当前 HEAD 未指向命名分支，无法推送".to_string())?;

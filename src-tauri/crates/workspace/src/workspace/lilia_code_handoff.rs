@@ -109,8 +109,9 @@ fn open_task_handoff_result(app: &AppHandle, handoff_id: &str) -> Result<(), Str
             persist_handoff_status(app, &receipt)?;
             receipt
         }
-        None => load_handoff_status(app, handoff_id)?
-            .ok_or_else(|| "未找到任务交接记录".to_string())?,
+        None => {
+            load_handoff_status(app, handoff_id)?.ok_or_else(|| "未找到任务交接记录".to_string())?
+        }
     };
     if status.status != "accepted" || status.result_route.as_deref().is_none_or(str::is_empty) {
         return Err("LiliaCode 尚未接收该任务，暂时无法打开结果".to_string());
