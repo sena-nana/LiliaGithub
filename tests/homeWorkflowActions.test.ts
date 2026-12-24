@@ -167,7 +167,9 @@ function githubRepo(overrides: Partial<GitHubRepoSummary> = {}): GitHubRepoSumma
   };
 }
 
+// 只有最近 30 天的运行可以重跑。
 function workflowRun(id: number, status: string, conclusion: string | null): GitHubWorkflowRun {
+  const now = Date.now();
   return {
     id,
     name: "CI",
@@ -177,8 +179,8 @@ function workflowRun(id: number, status: string, conclusion: string | null): Git
     branch: "main",
     event: "push",
     htmlUrl: `https://github.com/${repoFullName}/actions/runs/${id}`,
-    createdAt: "2026-07-18T12:00:00Z",
-    updatedAt: "2026-07-18T12:05:00Z",
+    createdAt: new Date(now - 10 * 60_000).toISOString(),
+    updatedAt: new Date(now - 5 * 60_000).toISOString(),
     runAttempt: 1,
   };
 }
